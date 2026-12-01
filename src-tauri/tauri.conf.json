@@ -28,7 +28,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb"],
-    "category": "Audio",
+    "category": "Music",
     "shortDescription": "Record, edit and transcribe audio",
     "linux": {
       "deb": {

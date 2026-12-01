@@ -7,7 +7,8 @@ Stack: Tauri 2 + Rust core, frontend Vue 3 + TypeScript + Vite, plain CSS with d
 ## Workflow
 
 - Git: commit straight on `main` until 1.0, feature branches after that (Flo, 2026-12-01).
-  Commit only after Flo accepted the change. One-line Conventional Commit, no body, no trailers.
+  Commit on your own whenever a part works (Flo, 2026-12-01). One-line Conventional Commit,
+  no body, no trailers.
 - Remote: `origin` = github.com/Flo0806/talkloom. Push only when Flo asks. Never merge or release.
 - Stages, each accepted by Flo on its own: 1. shell + Record (Linux), 2. Transcribe, 3. Edit.
 - Talk before code, investigate before changing, one usable step at a time.
