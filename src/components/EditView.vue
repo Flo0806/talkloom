@@ -16,6 +16,7 @@ import {
 } from "../edit";
 import { notify } from "../engine";
 import { fileName } from "../format";
+import ContextMenu from "./ContextMenu.vue";
 import EditTimeline from "./EditTimeline.vue";
 import EditTransport from "./EditTransport.vue";
 
@@ -132,6 +133,7 @@ onBeforeUnmount(() => {
       <EditTimeline class="grow" />
       <EditTransport />
     </template>
+    <ContextMenu />
   </section>
 </template>
 

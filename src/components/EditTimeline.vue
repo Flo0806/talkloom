@@ -1,6 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { clipLength, command, editor, length, peaks, seek, selectClip, selectRange } from "../edit";
+import {
+  clipLength,
+  command,
+  editor,
+  length,
+  peaks,
+  removeSelection,
+  seek,
+  selectClip,
+  selectRange,
+} from "../edit";
+import { openContextMenu, type ContextItem } from "../contextMenu";
 import { formatDuration } from "../format";
 import type { Clip, EditTrack } from "../types/protocol";
 import EditTrackHead from "./EditTrackHead.vue";
@@ -207,7 +218,7 @@ type Zone =
   | { kind: "header" | "body"; lane: number; track: EditTrack; clip: Clip }
   | { kind: "edge"; lane: number; track: EditTrack; clip: Clip; edge: "start" | "end" };
 
-function zoneAt(event: PointerEvent): Zone {
+function zoneAt(event: MouseEvent): Zone {
   const box = scroller.value!.getBoundingClientRect();
   const y = event.clientY - box.top;
   if (y < RULER) return { kind: "ruler" };
@@ -363,6 +374,84 @@ function up(event: PointerEvent) {
   }
 }
 
+/** Right-click: what can be done right there, Apple-style (verbs, groups, red for deleting). */
+function contextMenuAt(event: MouseEvent) {
+  const zone = zoneAt(event);
+  const ms = Math.min(msAt(event.clientX), length.value);
+  const s = editor.selection;
+  const lane = zone.kind === "ruler" ? null : zone.lane;
+  const inSelection =
+    s &&
+    ms >= s.startMs &&
+    ms <= s.endMs &&
+    (s.tracks.length === 0 || (lane !== null && s.tracks.includes(tracks.value[lane]!.id)));
+  let items: ContextItem[];
+  if (s && inSelection) {
+    const splitAt = (atMs: number) =>
+      s.tracks.length === 0
+        ? [command({ type: "split", atMs: Math.round(atMs), track: null })]
+        : s.tracks.map((track) => command({ type: "split", atMs: Math.round(atMs), track }));
+    items = [
+      { label: "Entfernen", shortcut: "Entf", action: () => void removeSelection(true) },
+      {
+        label: "Durch Stille ersetzen",
+        shortcut: "⇧ Entf",
+        action: () => void removeSelection(false),
+      },
+      { separator: true },
+      {
+        label: "An den Grenzen trennen",
+        action: () => void Promise.all([...splitAt(s.startMs), ...splitAt(s.endMs)]),
+      },
+    ];
+  } else if (zone.kind === "header" || zone.kind === "body" || zone.kind === "edge") {
+    const { track, clip } = zone;
+    selectClip({ track: track.id, clip: clip.id });
+    const end = clip.positionMs + clipLength(clip);
+    const playheadInside = editor.positionMs > clip.positionMs && editor.positionMs < end;
+    items = [
+      {
+        label: "Hier trennen",
+        disabled: ms <= clip.positionMs || ms >= end,
+        action: () => void command({ type: "split", atMs: Math.round(ms), track: track.id }),
+      },
+      {
+        label: "Am Abspielkopf trennen",
+        shortcut: "S",
+        disabled: !playheadInside,
+        action: () =>
+          void command({ type: "split", atMs: Math.round(editor.positionMs), track: track.id }),
+      },
+      { separator: true },
+      {
+        label: track.muted ? "Ton an" : "Stumm",
+        action: () => void command({ type: "setMuted", track: track.id, muted: !track.muted }),
+      },
+      {
+        label: track.solo ? "Alle Spuren hören" : "Nur diese Spur hören",
+        action: () => void command({ type: "setSolo", track: track.id, solo: !track.solo }),
+      },
+      { separator: true },
+      {
+        label: "Löschen",
+        shortcut: "Entf",
+        destructive: true,
+        action: () => void command({ type: "deleteClip", track: track.id, clip: clip.id }),
+      },
+    ];
+  } else {
+    items = [
+      { label: "Abspielkopf hierher", action: () => seek(ms) },
+      {
+        label: "Alle Spuren hier trennen",
+        disabled: !tracks.value.length,
+        action: () => void command({ type: "split", atMs: Math.round(ms), track: null }),
+      },
+    ];
+  }
+  openContextMenu(event, items);
+}
+
 /** Where the marked stretch is drawn: only on its tracks. */
 const selectionBands = computed(() => {
   const s = editor.selection;
@@ -457,6 +546,7 @@ onBeforeUnmount(() => {
         @pointermove="move"
         @pointerup="up"
         @pointerleave="cursor = 'default'"
+        @contextmenu="contextMenuAt"
       >
         <canvas ref="canvas" class="wave" />
         <template v-if="editor.selection">
