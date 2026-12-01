@@ -31,7 +31,6 @@ export const transcription = reactive({
 });
 
 // Timing of the running job, for "noch etwa 4 Min.".
-let runStarted = 0;
 let fileStarted = 0;
 let fileSeconds: number[] = [];
 
@@ -112,8 +111,8 @@ export async function discard() {
 
 export async function start() {
   transcription.error = null;
-  runStarted = Date.now();
-  fileStarted = runStarted;
+  transcription.current = null;
+  fileStarted = Date.now();
   fileSeconds = [];
   try {
     await invoke("transcribe_start");

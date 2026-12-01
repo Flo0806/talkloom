@@ -1,7 +1,7 @@
 const AUDIO = ["flac", "wav", "mp3", "ogg", "opus", "m4a", "aac", "mp4", "mkv", "webm"];
 
 export function isAudio(path: string): boolean {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const ext = /\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase() ?? "";
   return AUDIO.includes(ext);
 }
 
