@@ -185,7 +185,7 @@ impl Wav {
         let channels = CHANNELS as u16;
         let block = channels * 2;
         self.file.write_all(b"RIFF")?;
-        self.file.write_all(&(36 + self.bytes).to_le_bytes())?;
+        self.file.write_all(&36u32.saturating_add(self.bytes).to_le_bytes())?;
         self.file.write_all(b"WAVEfmt ")?;
         self.file.write_all(&16u32.to_le_bytes())?;
         self.file.write_all(&1u16.to_le_bytes())?;
