@@ -122,24 +122,16 @@ Installing them is Flo's machine - say what and why first.
 
 - Confirm stage 1 as written above.
 
-## Stage 2 (Transcribe) - status 2026-12-01 19:30, paused (Flo's D&D evening)
+## Stage 2 (Transcribe) - accepted by Flo 2026-12-01 (first version)
 
-Done, not committed yet (clippy fails only because `ModelStatus` is not used until the app
-side exists):
-
-- `src-tauri/src/transcribe/`: `audio` (symphonia decode + rubato to 16 kHz mono), `models`
-  (pinned Hugging Face URLs, SHA-256 check; models already downloaded to
-  `~/.local/share/talkloom/models`), `packing` (pack VAD speech into <=28 s windows, map times
-  back), `whisper` (whisper-rs + Vulkan, language detected once per file, hallucination filter),
-  `conversation` (timeline, overlaps, Markdown + JSON), `mod.rs` (worker `talkloom --transcribe`).
-- 26 unit tests green. First real run (6 Craig tracks, 5 min) worked on the GPU but took 118 s
-  because every tiny VAD window cost a full 30 s Whisper pass; `packing` is the fix, not yet
-  measured on real data.
-
-Next:
-
-1. Measure packing on the Craig excerpt (scratchpad job file `job5.json`), compare speed and
-   check timestamps against the old run.
-2. App side: worker process supervisor, model download commands with progress, dialog plugin.
-3. Transcribe view (drop zone, speaker names, model card, progress, result) + "Transkribieren"
-   button after a recording. Then commit.
+- Worker process per job (`talkloom --transcribe`), whisper.cpp via whisper-rs with Vulkan,
+  Silero VAD, language detected once per file on its longest speech window.
+- Transcript projects: stored in the OS data folder (`transcribe/project.rs`), outputs
+  `Transkript.md` / `.json` next to the audio. Rename, add, remove, redo one file, change
+  language, discard (to the trash) without recognising everything again.
+- UI: status ring per file, live preview, one next action in the bottom bar, busy tiles on the
+  home screen, warning when closing during a recording or transcription.
+- Lessons: dev builds need optimised dependencies (generic code from libraries is compiled in
+  our crate; `opt-level = 1` for it too), and full debug info made `target/` 17 GB and stalled
+  Flo's disk.
+- Open: the full 3 h session test (PLAN.md S1), then the rest of PLAN.md.

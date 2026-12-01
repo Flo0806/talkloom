@@ -3,8 +3,6 @@
 
 use std::{fs::File, path::Path};
 
-use audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{Fft, FixedSync, Resampler};
 use symphonia::core::{
     codecs::audio::AudioDecoderOptions,
     errors::Error as DecodeError,
@@ -13,6 +11,8 @@ use symphonia::core::{
     meta::MetadataOptions,
 };
 use thiserror::Error;
+
+use super::resample::Downsampler;
 
 pub const WHISPER_RATE: u32 = 16_000;
 
@@ -27,11 +27,6 @@ pub enum AudioError {
 }
 
 pub fn load(path: &Path) -> Result<Vec<f32>, AudioError> {
-    let (mono, rate) = decode_mono(path)?;
-    resample(&mono, rate)
-}
-
-fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), AudioError> {
     let file = File::open(path).map_err(|_| AudioError::Open)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -59,7 +54,9 @@ fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), AudioError> {
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|_| AudioError::Format)?;
 
-    let (mut mono, mut rate, mut interleaved) = (Vec::new(), 0, Vec::<f32>::new());
+    // Converted to 16 kHz packet by packet, so the file never sits in memory at its own rate.
+    let mut sink: Option<Sink> = None;
+    let (mut interleaved, mut mono) = (Vec::<f32>::new(), Vec::<f32>::new());
     loop {
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
@@ -75,38 +72,54 @@ fn decode_mono(path: &Path) -> Result<(Vec<f32>, u32), AudioError> {
             Err(DecodeError::DecodeError(_)) => continue,
             Err(_) => break,
         };
-        rate = buffer.spec().rate();
+        let rate = buffer.spec().rate();
         let channels = buffer.spec().channels().count().max(1);
         interleaved.resize(buffer.samples_interleaved(), 0.0);
         buffer.copy_to_slice_interleaved(&mut interleaved);
+        mono.clear();
         mono.extend(
             interleaved
                 .chunks_exact(channels)
                 .map(|frame| frame.iter().sum::<f32>() / channels as f32),
         );
+        if sink.is_none() {
+            sink = Some(Sink::new(rate)?);
+        }
+        if let Some(sink) = sink.as_mut() {
+            sink.push(&mono)?;
+        }
     }
-    if rate == 0 {
-        return Err(AudioError::Format);
-    }
-    Ok((mono, rate))
+    sink.ok_or(AudioError::Format)?.finish()
 }
 
-fn resample(mono: &[f32], rate: u32) -> Result<Vec<f32>, AudioError> {
-    if rate == WHISPER_RATE || mono.is_empty() {
-        return Ok(mono.to_vec());
+/// Collects 16 kHz audio, converting when the file has another rate.
+enum Sink {
+    Direct(Vec<f32>),
+    Converted(Box<Downsampler>),
+}
+
+impl Sink {
+    fn new(rate: u32) -> Result<Self, AudioError> {
+        if rate == WHISPER_RATE {
+            return Ok(Self::Direct(Vec::new()));
+        }
+        Downsampler::new(rate, WHISPER_RATE)
+            .map(|d| Self::Converted(Box::new(d)))
+            .map_err(|_| AudioError::Resample)
     }
-    let chunk = (rate as usize / 10).max(1);
-    let mut resampler = Fft::<f32>::new(
-        rate as usize,
-        WHISPER_RATE as usize,
-        chunk,
-        1,
-        FixedSync::Input,
-    )
-    .map_err(|_| AudioError::Resample)?;
-    let input = InterleavedSlice::new(mono, 1, mono.len()).map_err(|_| AudioError::Resample)?;
-    let output = resampler
-        .process_all(&input, mono.len(), None)
-        .map_err(|_| AudioError::Resample)?;
-    Ok(output.take_data())
+
+    fn push(&mut self, mono: &[f32]) -> Result<(), AudioError> {
+        match self {
+            Self::Direct(out) => out.extend_from_slice(mono),
+            Self::Converted(d) => d.push(mono).map_err(|_| AudioError::Resample)?,
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<f32>, AudioError> {
+        match self {
+            Self::Direct(out) => Ok(out),
+            Self::Converted(d) => d.finish().map_err(|_| AudioError::Resample),
+        }
+    }
 }

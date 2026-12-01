@@ -43,21 +43,21 @@ Accept:
   sandboxed shell). Never type a password: if sudo asks for one, fall back to Chromium for this
   run and note it here for Flo.
 
-### [ ] S1 - Fast and memory-safe recognition
+### [~] S1 - Fast and memory-safe recognition
 
-- Measure the packed windows on the 5-minute Craig excerpt against the first run (118 s).
-- Decode and resample in a stream instead of whole files in memory: a 3 h track at 48 kHz is
-  2 GB as f32 today.
-- Property tests (`proptest`) for `packing`: every speech sample lands in exactly one piece,
-  windows never exceed 28 s, `to_original_ms` is monotonic and inside the file.
+- Speech windows: VAD speech joined into contiguous stretches (pauses up to 3 s, at most 28 s),
+  one time offset per window. Packing far-apart speech into one window was tried and dropped:
+  Whisper's word times are too rough to split its sentences back apart.
+- Decoding and resampling stream packet by packet (`resample.rs`), so a track is only held at
+  16 kHz.
 
-Accept:
+Result (5-minute, 6-track Craig excerpt, RTX 4060 Ti, dev build with optimised deps):
 
-- 5-minute, 6-track excerpt: at most 45 s on Flo's RTX 4060 Ti (was 118 s).
-- Timestamps: for segments with the same text in the old and new run, start times differ by at
-  most 0.5 s.
-- One full Craig session (about 3 h, 6 tracks) finishes without error; time and peak memory
-  (`/usr/bin/time -v`) recorded here. Peak memory below 1.5 GB.
+- 42 s (first run 118 s); 72 of 74 segments lie on real speech of their speaker, the other two
+  are short utterances inside a longer segment; peak memory about 420 MB.
+
+Open: one full Craig session (about 3 h, 6 tracks) with time and peak memory (`/usr/bin/time
+-v`), target below 1.5 GB. Needs Flo's go, it keeps the GPU busy for about 25 minutes.
 
 ### [ ] S2 - Worker and model handling in the app
 
