@@ -137,6 +137,7 @@ side exists):
   measured on real data.
 
 Next:
+
 1. Measure packing on the Craig excerpt (scratchpad job file `job5.json`), compare speed and
    check timestamps against the old run.
 2. App side: worker process supervisor, model download commands with progress, dialog plugin.

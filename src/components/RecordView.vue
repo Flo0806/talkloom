@@ -5,6 +5,8 @@ import type { RecordMode, Source, SourceId } from "../types/protocol";
 import RecordBar from "./RecordBar.vue";
 import SourceRow from "./SourceRow.vue";
 
+defineEmits<{ transcribe: [files: string[]] }>();
+
 const selected = ref<SourceId[]>([]);
 const mode = ref<RecordMode>("both");
 /** What is being recorded, kept so a source that ends mid-recording stays visible. */
@@ -90,6 +92,7 @@ function stop() {
       :last="engine.last"
       @start="start"
       @stop="stop"
+      @transcribe="$emit('transcribe', $event)"
     />
   </section>
 </template>

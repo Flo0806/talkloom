@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import HomeTile from "./HomeTile.vue";
 
-defineEmits<{ open: ["record"] }>();
+defineEmits<{ open: ["record" | "transcribe"] }>();
 </script>
 
 <template>
@@ -39,7 +39,7 @@ defineEmits<{ open: ["record"] }>();
         title="Transkribieren"
         text="Aus Gesprächen Text machen, mit Sprechern und Zeitmarken."
         tone="transcribe"
-        soon
+        @click="$emit('open', 'transcribe')"
       >
         <path
           d="M7 9h18M7 15h18M7 21h11"

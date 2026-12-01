@@ -57,3 +57,46 @@ button:focus-visible {
     transition-duration: 1ms !important;
   }
 }
+
+/* The two button looks of the app. */
+.primary,
+.secondary {
+  padding: 8px 16px;
+  border-radius: var(--radius-pill);
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background 160ms ease,
+    transform 160ms var(--ease);
+}
+
+.primary {
+  color: white;
+  background: var(--accent);
+  box-shadow: 0 4px 14px -6px var(--accent);
+}
+
+.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, white);
+}
+
+.secondary {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.secondary:hover {
+  background: var(--glass-strong);
+}
+
+.primary:active,
+.secondary:active {
+  transform: scale(0.97);
+}
+
+.primary:disabled,
+.secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+}

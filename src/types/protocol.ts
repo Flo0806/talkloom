@@ -31,3 +31,32 @@ export type EngineEvent =
   | { type: "recordingFinished"; folder: string; files: string[] }
   | { type: "repaired"; files: string[] }
   | { type: "error"; code: ErrorCode; message: string };
+
+export type SpeakerFile = { path: string; speaker: string };
+
+export type TranscribeJob = { files: SpeakerFile[]; language: string | null };
+
+export type TranscribeStage = "loadingModel" | "reading" | "recognizing" | "writing";
+
+export type TranscribeErrorCode =
+  | "modelMissing"
+  | "modelBroken"
+  | "unreadable"
+  | "recognition"
+  | "write"
+  | "crashed";
+
+export type TranscribeEvent =
+  | { type: "progress"; file: number; stage: TranscribeStage; fraction: number }
+  | { type: "finished"; markdown: string; json: string; preview: string }
+  | { type: "failed"; code: TranscribeErrorCode; file: number | null; message: string };
+
+export type ModelError = "network" | "checksum" | "write";
+
+export type ModelStatus = {
+  ready: boolean;
+  downloading: boolean;
+  doneBytes: number;
+  totalBytes: number;
+  error: ModelError | null;
+};

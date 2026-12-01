@@ -32,7 +32,7 @@
     "shortDescription": "Record, edit and transcribe audio",
     "linux": {
       "deb": {
-        "depends": ["libpipewire-0.3-0t64 | libpipewire-0.3-0"]
+        "depends": ["libpipewire-0.3-0t64 | libpipewire-0.3-0", "libvulkan1"]
       }
     },
     "icon": [

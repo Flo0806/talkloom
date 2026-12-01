@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { reveal, type LastRecording } from "../engine";
 import { fileName, formatDuration } from "../format";
+import { transcribable } from "../names";
 import type { RecordMode } from "../types/protocol";
 import ModePicker from "./ModePicker.vue";
 
@@ -11,7 +12,7 @@ const props = defineProps<{
   elapsedMs: number;
   last: LastRecording | null;
 }>();
-defineEmits<{ start: []; stop: [] }>();
+defineEmits<{ start: []; stop: []; transcribe: [files: string[]] }>();
 const mode = defineModel<RecordMode>("mode", { required: true });
 
 const hint = computed(() => {
@@ -33,6 +34,9 @@ const hint = computed(() => {
           <span class="saved-title">
             Gespeichert
             <button class="link" @click="reveal(last.folder)">Im Ordner zeigen</button>
+            <button class="link" @click="$emit('transcribe', transcribable(last.files))">
+              Transkribieren
+            </button>
           </span>
           <span class="saved-files">{{ last.files.map(fileName).join(", ") }}</span>
         </div>

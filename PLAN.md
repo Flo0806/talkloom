@@ -23,6 +23,7 @@ Tier: application, unattended. Flo reviews this plan and its criteria before the
 ### [ ] S0 - `pnpm verify` and test harness
 
 One command, cheap to expensive, exit 0 or not:
+
 1. `oxfmt --check`, `oxlint`, `vue-tsc`
 2. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 3. `cargo test` (unit + property tests)
@@ -33,6 +34,7 @@ One command, cheap to expensive, exit 0 or not:
    scratchpad, 17 checks today); skipped with a clear message when PipeWire is not running
 
 Accept:
+
 - `pnpm verify` runs all six gates and exits 0 on the current code.
 - Sabotage probe: breaking one rule in each gate (a copy of a file, restored afterwards) makes
   `pnpm verify` exit non-zero.
@@ -50,6 +52,7 @@ Accept:
   windows never exceed 28 s, `to_original_ms` is monotonic and inside the file.
 
 Accept:
+
 - 5-minute, 6-track excerpt: at most 45 s on Flo's RTX 4060 Ti (was 118 s).
 - Timestamps: for segments with the same text in the old and new run, start times differ by at
   most 0.5 s.
@@ -65,6 +68,7 @@ Accept:
 - `tauri-plugin-dialog` for choosing files.
 
 Accept:
+
 - Rust tests: a job with an unreadable file ends in `failed/unreadable` with the file index; a
   killed worker ends in `crashed`; a cancelled download removes its `.part` file.
 - `ModelStatus` is used (the current clippy error is gone).
@@ -82,6 +86,7 @@ Accept:
 - The home tile "Transkribieren" is active.
 
 Accept (Playwright WebKit journeys against the mocked engine):
+
 - no model -> download -> progress -> ready
 - add three files -> rename one speaker -> start -> progress -> result with preview
 - cancel during recognition -> back to the file list, files kept
@@ -100,6 +105,7 @@ speaker names.
 ### [ ] S5 - Transcript quality checks on real data
 
 On the full Craig session from S1 (local only, not committed):
+
 - no known hallucination lines, no empty turns
 - in the JSON, word times inside each segment are ascending and inside the segment
 - every speaker of the session appears

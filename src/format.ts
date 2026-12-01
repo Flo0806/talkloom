@@ -12,3 +12,10 @@ export function formatDuration(ms: number): string {
 export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
+
+/** `874 MB`, `1,2 GB` */
+export function formatBytes(bytes: number): string {
+  const gb = bytes / 1e9;
+  if (gb >= 1) return `${gb.toLocaleString("de-DE", { maximumFractionDigits: 1 })} GB`;
+  return `${Math.round(bytes / 1e6)} MB`;
+}

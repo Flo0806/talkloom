@@ -152,3 +152,23 @@ pub enum TranscribeErrorCode {
     /// The worker process ended without a result (crash, out of memory).
     Crashed,
 }
+
+/// State of the speech models, sent whenever it changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStatus {
+    pub ready: bool,
+    pub downloading: bool,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    /// Why the last download failed, if it did.
+    pub error: Option<ModelError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelError {
+    Network,
+    Checksum,
+    Write,
+}

@@ -1,4 +1,4 @@
-import type { ErrorCode } from "./types/protocol";
+import type { ErrorCode, ModelError, TranscribeErrorCode } from "./types/protocol";
 
 /** What each engine problem means for the person in front of the screen. */
 export function describeError(code: ErrorCode): string {
@@ -15,5 +15,35 @@ export function describeError(code: ErrorCode): string {
       return "Die gewählten Quellen spielen nicht mehr. Wähle sie neu aus.";
     case "engineRestarted":
       return "Die Aufnahme wurde unterbrochen. Bisher Aufgenommenes ist gesichert.";
+  }
+}
+
+export function describeTranscribeError(code: TranscribeErrorCode, file: string | null): string {
+  switch (code) {
+    case "modelMissing":
+      return "Das Sprachmodell fehlt noch. Lade es oben herunter.";
+    case "modelBroken":
+      return "Das Sprachmodell lässt sich nicht laden. Lade es bitte neu herunter.";
+    case "unreadable":
+      return file
+        ? `„${file}“ lässt sich nicht lesen. Ist es eine Audiodatei?`
+        : "Eine Datei lässt sich nicht lesen.";
+    case "recognition":
+      return "Die Spracherkennung ist mittendrin abgebrochen. Versuch es bitte noch einmal.";
+    case "write":
+      return "Das Transkript konnte nicht gespeichert werden. Ist der Ordner schreibgeschützt oder die Festplatte voll?";
+    case "crashed":
+      return "Die Spracherkennung ist unerwartet beendet worden. Vielleicht war nicht genug Arbeitsspeicher frei.";
+  }
+}
+
+export function describeModelError(error: ModelError): string {
+  switch (error) {
+    case "network":
+      return "Der Download ist abgebrochen. Prüf die Internetverbindung und versuch es noch einmal.";
+    case "checksum":
+      return "Die heruntergeladene Datei war beschädigt. Versuch es bitte noch einmal.";
+    case "write":
+      return "Das Modell konnte nicht gespeichert werden. Ist genug Platz auf der Festplatte?";
   }
 }

@@ -5,11 +5,19 @@ import HomeView from "./components/HomeView.vue";
 import NoticeStack from "./components/NoticeStack.vue";
 import RecordView from "./components/RecordView.vue";
 import TitleBar from "./components/TitleBar.vue";
+import TranscribeView from "./components/TranscribeView.vue";
 import { connectEngine } from "./engine";
+import { connectTranscription, useFiles } from "./transcribe";
 
-const view = ref<"home" | "record">("home");
+type View = "home" | "record" | "transcribe";
+const view = ref<View>("home");
 
-onMounted(connectEngine);
+function transcribeRecording(files: string[]) {
+  useFiles(files);
+  view.value = "transcribe";
+}
+
+onMounted(() => Promise.all([connectEngine(), connectTranscription()]));
 </script>
 
 <template>
@@ -19,7 +27,8 @@ onMounted(connectEngine);
     <main class="content">
       <Transition name="view" mode="out-in">
         <HomeView v-if="view === 'home'" @open="view = $event" />
-        <RecordView v-else-if="view === 'record'" />
+        <RecordView v-else-if="view === 'record'" @transcribe="transcribeRecording" />
+        <TranscribeView v-else-if="view === 'transcribe'" />
       </Transition>
     </main>
     <NoticeStack />
