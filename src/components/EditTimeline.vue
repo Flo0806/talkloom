@@ -266,6 +266,8 @@ let gesture: Gesture | null = null;
 
 function down(event: PointerEvent) {
   if (event.button !== 0) return;
+  // No text selection and no native drag and drop: the timeline handles every drag itself.
+  event.preventDefault();
   (event.target as HTMLElement).setPointerCapture(event.pointerId);
   const zone = zoneAt(event);
   const ms = msAt(event.clientX);
@@ -567,8 +569,9 @@ onBeforeUnmount(() => {
         @pointerup="up"
         @pointerleave="cursor = 'default'"
         @contextmenu="contextMenuAt"
+        @dragstart.prevent
       >
-        <canvas ref="canvas" class="wave" />
+        <canvas ref="canvas" class="wave" draggable="false" />
         <template v-if="editor.selection">
           <div
             v-for="band in selectionBands"
