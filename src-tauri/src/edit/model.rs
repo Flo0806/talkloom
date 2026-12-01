@@ -170,10 +170,14 @@ impl EditModel {
         model
     }
 
-    /// Gives every track its clips: a new track one clip of its whole file, an edit saved by the
-    /// first editor version the stretches its cuts left.
+    /// Gives the tracks of a fresh edit, or of one saved by the first editor version (cuts, no
+    /// clips), their clips. Once any clip exists, an empty track is one the user emptied and stays
+    /// so; tracks added later get theirs from `add_track`.
     pub fn complete(&mut self) {
         let cuts = std::mem::take(&mut self.legacy_cuts);
+        if self.next_clip > 0 {
+            return;
+        }
         for index in 0..self.tracks.len() {
             if !self.tracks[index].clips.is_empty() {
                 continue;
@@ -214,6 +218,19 @@ impl EditModel {
                 .iter()
                 .zip(&other.tracks)
                 .any(|(a, b)| a.id != b.id || a.clips != b.clips)
+    }
+
+    /// Adds a track; a track without clips gets one clip of its whole file.
+    pub fn add_track(&mut self, mut track: Track) {
+        if track.clips.is_empty() && track.length_ms >= MIN_CLIP_MS {
+            track.clips.push(Clip {
+                id: self.new_clip_id(),
+                source_start_ms: 0,
+                source_end_ms: track.length_ms,
+                position_ms: 0,
+            });
+        }
+        self.tracks.push(track);
     }
 
     /// End of the last clip.
@@ -538,6 +555,27 @@ mod tests {
     }
 
     #[test]
+    fn an_emptied_track_stays_empty_after_saving_and_adding() {
+        let mut m = model(&[4000, 4000]);
+        m.apply(&remove(0, 4000, true));
+        assert!(m.tracks.iter().all(|t| t.clips.is_empty()));
+        // Saved and opened again, then another file is added.
+        let mut m: EditModel = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
+        m.complete();
+        m.add_track(track(3, 2000));
+        assert!(m.tracks[0].clips.is_empty() && m.tracks[1].clips.is_empty());
+        assert_eq!(clips(&m, 2), vec![(0, 0, 2000)]);
+    }
+
+    #[test]
+    fn an_edit_from_the_first_version_gets_its_clips_once() {
+        let json = br#"{"tracks":[{"id":1,"path":"a.flac","name":"a","lengthMs":4000,"gainDb":0,"muted":false,"solo":false}],"cuts":[{"startMs":1000,"endMs":2000}]}"#;
+        let mut m: EditModel = serde_json::from_slice(json).unwrap();
+        m.complete();
+        assert_eq!(clips(&m, 0), vec![(0, 0, 1000), (1000, 2000, 4000)]);
+    }
+
+    #[test]
     fn no_split_or_cut_leaves_a_sliver() {
         let mut m = model(&[10_000]);
         m.apply(&EditCommand::Split {
@@ -603,11 +641,8 @@ mod tests {
         let mut m = model(&[4000]);
         let mut history = History::default();
         history.apply(&mut m, &remove(1000, 2000, true));
-        let mut added = track(2, 3000);
-        m.tracks.push(added.clone());
-        m.complete();
-        added.clips = m.tracks[1].clips.clone();
-        history.include(&added);
+        m.add_track(track(2, 3000));
+        history.include(&m.tracks[1].clone());
         history.undo(&mut m);
         assert_eq!(m.tracks.len(), 2);
         assert_eq!(clips(&m, 1), vec![(0, 0, 3000)]);

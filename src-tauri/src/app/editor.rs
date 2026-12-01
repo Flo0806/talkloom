@@ -157,7 +157,7 @@ impl Editor {
                         .unwrap_or(0)
                         .max(session.history.highest_track_id())
                         + 1;
-                    session.model.tracks.push(Track {
+                    session.model.add_track(Track {
                         id,
                         name: speaker_name(&path),
                         path,
@@ -167,7 +167,6 @@ impl Editor {
                         solo: false,
                         clips: Vec::new(),
                     });
-                    session.model.complete();
                     if let Some(added) = session.model.tracks.last() {
                         session.history.include(added);
                     }

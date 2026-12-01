@@ -67,6 +67,8 @@ enum Step {
     },
     Undo,
     Redo,
+    /// Saved and opened again.
+    Reopen,
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -103,6 +105,7 @@ fn step() -> impl Strategy<Value = Step> {
         (index.clone(), index).prop_map(|(track, clip)| Step::DeleteClip { track, clip }),
         Just(Step::Undo),
         Just(Step::Redo),
+        Just(Step::Reopen),
     ]
 }
 
@@ -202,7 +205,7 @@ fn resolve(model: &EditModel, step: &Step) -> Option<EditCommand> {
                 clip: clip(t, c).unwrap_or(missing_clip),
             }
         }
-        Step::Undo | Step::Redo => return None,
+        Step::Undo | Step::Redo | Step::Reopen => return None,
     })
 }
 
@@ -284,6 +287,12 @@ proptest! {
                         prop_assert_eq!(audio(&before), audio(&model), "{}", context);
                     }
                     check_shape(&model, &context)?;
+                }
+                None if matches!(step, Step::Reopen) => {
+                    let mut reopened: EditModel =
+                        serde_json::from_slice(&serde_json::to_vec(&model).unwrap()).unwrap();
+                    reopened.complete();
+                    prop_assert_eq!(&reopened, &model, "{}: reopening changed the edit", context);
                 }
                 None if matches!(step, Step::Undo) => {
                     history.undo(&mut model);
