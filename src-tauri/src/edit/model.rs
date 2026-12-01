@@ -18,6 +18,10 @@ impl Span {
     pub fn len(&self) -> u64 {
         self.end_ms - self.start_ms
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.end_ms <= self.start_ms
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

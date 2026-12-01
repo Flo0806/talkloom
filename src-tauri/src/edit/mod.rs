@@ -2,3 +2,4 @@
 //! an edit is a list of commands on top of them.
 
 pub mod model;
+pub mod render;

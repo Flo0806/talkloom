@@ -5,7 +5,6 @@ mod audio;
 mod conversation;
 pub mod models;
 pub mod project;
-mod resample;
 mod whisper;
 
 use std::io::{BufRead, Write};
