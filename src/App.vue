@@ -5,13 +5,15 @@ import HomeView from "./components/HomeView.vue";
 import NoticeStack from "./components/NoticeStack.vue";
 import RecordView from "./components/RecordView.vue";
 import TitleBar from "./components/TitleBar.vue";
+import EditView from "./components/EditView.vue";
 import TranscribeView from "./components/TranscribeView.vue";
+import { connectEditor, editor } from "./edit";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { connectEngine, engine } from "./engine";
 import { connectTranscription, running, startWith } from "./transcribe";
 
-type View = "home" | "record" | "transcribe";
+type View = "home" | "record" | "transcribe" | "edit";
 const view = ref<View>("home");
 
 async function transcribeRecording(files: string[]) {
@@ -31,7 +33,12 @@ async function confirmClose(): Promise<boolean> {
           title: "Transkription läuft",
           text: "Wenn du Talkloom jetzt beendest, wird sie angehalten. Fertige Dateien bleiben erhalten.",
         }
-      : null;
+      : editor.edit?.job === "export"
+        ? {
+            title: "Export läuft",
+            text: "Wenn du Talkloom jetzt beendest, wird der Export abgebrochen. Deine Schnitte bleiben gespeichert.",
+          }
+        : null;
   if (!what) return true;
   return ask(what.text, {
     title: what.title,
@@ -42,7 +49,7 @@ async function confirmClose(): Promise<boolean> {
 }
 
 onMounted(async () => {
-  await Promise.all([connectEngine(), connectTranscription()]);
+  await Promise.all([connectEngine(), connectTranscription(), connectEditor()]);
   await getCurrentWindow().onCloseRequested(async (event) => {
     if (!(await confirmClose())) event.preventDefault();
   });
@@ -58,6 +65,7 @@ onMounted(async () => {
         <HomeView v-if="view === 'home'" @open="view = $event" />
         <RecordView v-else-if="view === 'record'" @transcribe="transcribeRecording" />
         <TranscribeView v-else-if="view === 'transcribe'" />
+        <EditView v-else-if="view === 'edit'" />
       </Transition>
     </main>
     <NoticeStack />

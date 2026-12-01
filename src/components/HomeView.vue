@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { editor } from "../edit";
 import { engine } from "../engine";
 import { formatDuration } from "../format";
 import { overallFraction, position, running, transcription } from "../transcribe";
 import HomeTile from "./HomeTile.vue";
 
-defineEmits<{ open: ["record" | "transcribe"] }>();
+defineEmits<{ open: ["record" | "transcribe" | "edit"] }>();
 
 const recordingBusy = computed(() =>
   engine.recording
     ? { label: `Nimmt auf · ${formatDuration(engine.recordingMs)}`, fraction: 0 }
     : null,
 );
+const editBusy = computed(() => {
+  const edit = editor.edit;
+  if (edit?.job === "export") {
+    return {
+      label: `Export · ${Math.round(edit.jobFraction * 100)} %`,
+      fraction: edit.jobFraction,
+    };
+  }
+  return editor.playing ? { label: "Spielt", fraction: 0 } : null;
+});
 const transcribeBusy = computed(() => {
   if (!running.value) return null;
   // Read to stay reactive: progress events change it.
@@ -42,7 +53,8 @@ const transcribeBusy = computed(() => {
         title="Schneiden"
         text="Spuren anordnen, kürzen, lauter und leiser machen."
         tone="edit"
-        soon
+        :busy="editBusy"
+        @click="$emit('open', 'edit')"
       >
         <circle cx="10" cy="22" r="4" fill="none" stroke="currentColor" stroke-width="2" />
         <circle cx="22" cy="22" r="4" fill="none" stroke="currentColor" stroke-width="2" />

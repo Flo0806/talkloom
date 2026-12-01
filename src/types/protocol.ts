@@ -75,3 +75,42 @@ export type ModelStatus = {
   totalBytes: number;
   error: ModelError | null;
 };
+
+export type Span = { startMs: number; endMs: number };
+
+export type EditCommand =
+  | { type: "remove"; startMs: number; endMs: number }
+  | { type: "setGain"; track: number; gainDb: number }
+  | { type: "setMuted"; track: number; muted: boolean }
+  | { type: "setSolo"; track: number; solo: boolean }
+  | { type: "removeTrack"; track: number };
+
+export type EditTrack = {
+  id: number;
+  name: string;
+  path: string;
+  lengthMs: number;
+  gainDb: number;
+  muted: boolean;
+  solo: boolean;
+  audible: boolean;
+  peaks: boolean;
+};
+
+export type EditError = "unreadable" | "noOutput" | "playback" | "write";
+
+export type EditSnapshot = {
+  folder: string;
+  tracks: EditTrack[];
+  loading: string[];
+  cuts: Span[];
+  editedLengthMs: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  job: "loudness" | "export" | null;
+  jobFraction: number;
+  exported: string[];
+  error: EditError | null;
+};
+
+export type Playhead = { playing: boolean; positionMs: number };

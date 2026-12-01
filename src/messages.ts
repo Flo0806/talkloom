@@ -1,4 +1,4 @@
-import type { ErrorCode, ModelError, TranscribeErrorCode } from "./types/protocol";
+import type { EditError, ErrorCode, ModelError, TranscribeErrorCode } from "./types/protocol";
 
 /** What each engine problem means for the person in front of the screen. */
 export function describeError(code: ErrorCode): string {
@@ -45,5 +45,18 @@ export function describeModelError(error: ModelError): string {
       return "Die heruntergeladene Datei war beschädigt. Versuch es bitte noch einmal.";
     case "write":
       return "Das Modell konnte nicht gespeichert werden. Ist genug Platz auf der Festplatte?";
+  }
+}
+
+export function describeEditError(error: EditError): string {
+  switch (error) {
+    case "unreadable":
+      return "Eine Datei lässt sich nicht lesen. Ist es eine Audiodatei?";
+    case "noOutput":
+      return "Talkloom findet keine Lautsprecher oder Kopfhörer.";
+    case "playback":
+      return "Die Wiedergabe ließ sich nicht starten. Spielt gerade ein anderes Programm exklusiv Ton ab?";
+    case "write":
+      return "Die Datei konnte nicht gespeichert werden. Ist genug Platz auf der Festplatte?";
   }
 }
