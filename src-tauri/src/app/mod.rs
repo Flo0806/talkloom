@@ -116,6 +116,11 @@ fn edit_command(command: EditCommand, editor: EditorState<'_>) {
 }
 
 #[tauri::command]
+fn edit_preview(command: EditCommand, editor: EditorState<'_>) -> Vec<crate::protocol::EditTrack> {
+    editor.preview(&command)
+}
+
+#[tauri::command]
 fn edit_undo(editor: EditorState<'_>) {
     editor.undo();
 }
@@ -197,6 +202,7 @@ pub fn run() {
             edit_add,
             edit_peaks,
             edit_command,
+            edit_preview,
             edit_undo,
             edit_redo,
             edit_close,

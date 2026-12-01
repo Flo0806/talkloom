@@ -227,7 +227,7 @@ impl EditModel {
                 }
                 let shift = if *close_gap { end_ms - start_ms } else { 0 };
                 for index in self.targets(tracks) {
-                    self.cut(index, *start_ms, *end_ms, None);
+                    self.cut(index, *start_ms, *end_ms);
                     for clip in &mut self.tracks[index].clips {
                         if clip.position_ms >= *end_ms {
                             clip.position_ms -= shift;
@@ -246,17 +246,13 @@ impl EditModel {
                 clip,
                 position_ms,
             } => {
-                let Some(index) = self.track_index(*track) else {
+                let Some((index, at)) = self.locate(*track, *clip) else {
                     return;
                 };
-                let Some(moved) = self.tracks[index].clips.iter_mut().find(|c| c.id == *clip)
-                else {
-                    return;
-                };
-                moved.position_ms = *position_ms;
-                let moved = *moved;
-                self.cut(index, moved.position_ms, moved.end_ms(), Some(moved.id));
-                self.sort(index);
+                // Room for the clips before it, packed from the start of the timeline.
+                let room: u64 = self.tracks[index].clips[..at].iter().map(Clip::len).sum();
+                self.tracks[index].clips[at].position_ms = (*position_ms).max(room);
+                self.push_aside(index, at);
             }
             EditCommand::TrimClip {
                 track,
@@ -264,35 +260,31 @@ impl EditModel {
                 edge,
                 at_ms,
             } => {
-                let Some(index) = self.track_index(*track) else {
+                let Some((index, at)) = self.locate(*track, *clip) else {
                     return;
                 };
                 let file_length = self.tracks[index].length_ms;
-                let Some(c) = self.tracks[index].clips.iter_mut().find(|c| c.id == *clip) else {
-                    return;
-                };
+                let room: u64 = self.tracks[index].clips[..at].iter().map(Clip::len).sum();
+                let c = &mut self.tracks[index].clips[at];
                 match edge {
                     Edge::Start => {
-                        // The earliest start shows the file from its beginning.
-                        let earliest = c.position_ms.saturating_sub(c.source_start_ms);
-                        let at = (*at_ms).clamp(earliest, c.end_ms() - MIN_CLIP_MS.min(c.len()));
-                        c.source_start_ms = c.source_start_ms + at - c.position_ms;
-                        c.position_ms = at;
+                        // Outwards at most to the file's start and to the packed clips before.
+                        let earliest = c
+                            .position_ms
+                            .saturating_sub(c.source_start_ms)
+                            .max(room.min(c.position_ms));
+                        let at_ms = (*at_ms).clamp(earliest, c.end_ms() - MIN_CLIP_MS.min(c.len()));
+                        c.source_start_ms = c.source_start_ms + at_ms - c.position_ms;
+                        c.position_ms = at_ms;
                     }
                     Edge::End => {
                         let latest = c.position_ms + (file_length - c.source_start_ms);
-                        let at = (*at_ms).clamp(c.position_ms + MIN_CLIP_MS.min(c.len()), latest);
-                        c.source_end_ms = c.source_start_ms + (at - c.position_ms);
+                        let at_ms =
+                            (*at_ms).clamp(c.position_ms + MIN_CLIP_MS.min(c.len()), latest);
+                        c.source_end_ms = c.source_start_ms + (at_ms - c.position_ms);
                     }
                 }
-                let trimmed = *c;
-                self.cut(
-                    index,
-                    trimmed.position_ms,
-                    trimmed.end_ms(),
-                    Some(trimmed.id),
-                );
-                self.sort(index);
+                self.push_aside(index, at);
             }
             EditCommand::MoveTrack { track, delta_ms } => {
                 let Some(index) = self.track_index(*track) else {
@@ -343,13 +335,33 @@ impl EditModel {
         !track.muted && (!any_solo || track.solo)
     }
 
-    /// Removes the timeline stretch `start..end` from a track's clips, except clip `keep`.
-    fn cut(&mut self, index: usize, start: u64, end: u64, keep: Option<u32>) {
+    /// The track index and the clip's place in that track's (ordered) clip list.
+    fn locate(&self, track: u32, clip: u32) -> Option<(usize, usize)> {
+        let index = self.track_index(track)?;
+        let at = self.tracks[index].clips.iter().position(|c| c.id == clip)?;
+        Some((index, at))
+    }
+
+    /// After clip `at` moved or grew, the clips in its way are pushed along, keeping their order,
+    /// so dragging never cuts anything. Callers keep enough room before it to push into.
+    fn push_aside(&mut self, index: usize, at: usize) {
+        let clips = &mut self.tracks[index].clips;
+        for j in at + 1..clips.len() {
+            clips[j].position_ms = clips[j].position_ms.max(clips[j - 1].end_ms());
+        }
+        for j in (0..at).rev() {
+            let limit = clips[j + 1].position_ms - clips[j].len();
+            clips[j].position_ms = clips[j].position_ms.min(limit);
+        }
+    }
+
+    /// Removes the timeline stretch `start..end` from a track's clips.
+    fn cut(&mut self, index: usize, start: u64, end: u64) {
         self.split(index, start);
         self.split(index, end);
         self.tracks[index]
             .clips
-            .retain(|c| Some(c.id) == keep || c.end_ms() <= start || c.position_ms >= end);
+            .retain(|c| c.end_ms() <= start || c.position_ms >= end);
     }
 
     /// Splits the clip that `at` falls inside of; nothing happens at an edge or in a gap.
@@ -375,10 +387,6 @@ impl EditModel {
                 position_ms: at,
             },
         );
-    }
-
-    fn sort(&mut self, index: usize) {
-        self.tracks[index].clips.sort_by_key(|c| c.position_ms);
     }
 
     fn targets(&self, tracks: &[u32]) -> Vec<usize> {
@@ -556,23 +564,95 @@ mod tests {
         assert_eq!(m.tracks[0].clips.len(), 1);
     }
 
-    #[test]
-    fn a_moved_clip_covers_what_it_lands_on() {
+    /// Three clips: 0..2 s, 4..6 s, 8..10 s of a 10 s file.
+    fn three_clips() -> (EditModel, [u32; 3]) {
         let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 2000,
+            track: None,
+        });
+        m.apply(&EditCommand::Split {
+            at_ms: 4000,
+            track: None,
+        });
+        m.apply(&EditCommand::Split {
+            at_ms: 6000,
+            track: None,
+        });
         m.apply(&EditCommand::Split {
             at_ms: 8000,
             track: None,
         });
-        let last = m.tracks[0].clips[1].id;
-        // The last 2 s land on 1..3 s of the first clip.
-        m.apply(&EditCommand::MoveClip {
+        let ids: Vec<u32> = m.tracks[0].clips.iter().map(|c| c.id).collect();
+        m.apply(&EditCommand::DeleteClip {
             track: 1,
-            clip: last,
-            position_ms: 1000,
+            clip: ids[1],
         });
+        m.apply(&EditCommand::DeleteClip {
+            track: 1,
+            clip: ids[3],
+        });
+        (m, [ids[0], ids[2], ids[4]])
+    }
+
+    fn mv(clip: u32, position_ms: u64) -> EditCommand {
+        EditCommand::MoveClip {
+            track: 1,
+            clip,
+            position_ms,
+        }
+    }
+
+    #[test]
+    fn moving_into_a_neighbour_pushes_it_along_without_cutting() {
+        let (mut m, [a, _, _]) = three_clips();
+        // The first clip is dragged to 3 s: it would overlap the second by 1 s.
+        m.apply(&mv(a, 3000));
         assert_eq!(
             clips(&m, 0),
-            vec![(0, 0, 1000), (1000, 8000, 10_000), (3000, 3000, 8000)]
+            vec![(3000, 0, 2000), (5000, 4000, 6000), (8000, 8000, 10_000)]
+        );
+    }
+
+    #[test]
+    fn pushing_further_moves_the_whole_chain() {
+        let (mut m, [a, _, _]) = three_clips();
+        m.apply(&mv(a, 7000));
+        assert_eq!(
+            clips(&m, 0),
+            vec![(7000, 0, 2000), (9000, 4000, 6000), (11_000, 8000, 10_000)]
+        );
+    }
+
+    #[test]
+    fn pushing_left_stops_at_the_start_of_the_timeline() {
+        let (mut m, [_, _, c]) = three_clips();
+        m.apply(&mv(c, 0));
+        assert_eq!(
+            clips(&m, 0),
+            vec![(0, 0, 2000), (2000, 4000, 6000), (4000, 8000, 10_000)]
+        );
+    }
+
+    #[test]
+    fn clips_keep_their_order() {
+        let (mut m, [a, _, _]) = three_clips();
+        m.apply(&mv(a, 50_000));
+        let order: Vec<u64> = m.tracks[0]
+            .clips
+            .iter()
+            .map(|c| c.source_start_ms)
+            .collect();
+        assert_eq!(order, vec![0, 4000, 8000]);
+    }
+
+    #[test]
+    fn a_gap_that_is_not_in_the_way_stays() {
+        let (mut m, [a, _, _]) = three_clips();
+        m.apply(&mv(a, 1000));
+        assert_eq!(
+            clips(&m, 0),
+            vec![(1000, 0, 2000), (4000, 4000, 6000), (8000, 8000, 10_000)]
         );
     }
 
@@ -647,17 +727,25 @@ mod tests {
     }
 
     #[test]
-    fn trimming_over_a_neighbour_covers_it() {
-        let mut m = model(&[10_000]);
-        m.apply(&EditCommand::Split {
-            at_ms: 5000,
-            track: None,
-        });
-        m.apply(&remove(4000, 5000, false));
-        let first = m.tracks[0].clips[0].id;
-        // The first clip (0..4 s) grows back to 6 s and covers 5..6 s of the second.
-        m.apply(&trim(first, Edge::End, 6000));
-        assert_eq!(clips(&m, 0), vec![(0, 0, 6000), (6000, 6000, 10_000)]);
+    fn trimming_outwards_into_a_neighbour_pushes_it() {
+        let (mut m, [a, _, _]) = three_clips();
+        // The first clip grows from 2 s to 5 s and pushes the second (4..6 s) to 5 s.
+        m.apply(&trim(a, Edge::End, 5000));
+        assert_eq!(
+            clips(&m, 0),
+            vec![(0, 0, 5000), (5000, 4000, 6000), (8000, 8000, 10_000)]
+        );
+    }
+
+    #[test]
+    fn trimming_the_start_outwards_pushes_left_but_not_past_zero() {
+        let (mut m, [_, b, _]) = three_clips();
+        // The second clip (4..6 s, file 4..6 s) wants to start at 0: the first clip needs 2 s.
+        m.apply(&trim(b, Edge::Start, 0));
+        assert_eq!(
+            clips(&m, 0),
+            vec![(0, 0, 2000), (2000, 2000, 6000), (8000, 8000, 10_000)]
+        );
     }
 
     #[test]

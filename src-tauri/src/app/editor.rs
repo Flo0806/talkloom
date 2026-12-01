@@ -149,6 +149,18 @@ impl Editor {
         });
     }
 
+    /// What the tracks would look like after `command`, without changing anything: the window
+    /// shows a drag with exactly the rules the drop will use.
+    pub fn preview(&self, command: &EditCommand) -> Vec<EditTrack> {
+        let session = self.session();
+        let Some(session) = session.as_ref() else {
+            return Vec::new();
+        };
+        let mut model = session.model.clone();
+        model.apply(command);
+        tracks_of(session, &model)
+    }
+
     pub fn peaks(&self, track: u32) -> Option<Arc<Vec<u8>>> {
         self.session()
             .as_ref()
@@ -437,22 +449,7 @@ fn snapshot(session: &Session) -> EditSnapshot {
     let model = &session.model;
     EditSnapshot {
         folder: session.folder.clone(),
-        tracks: model
-            .tracks
-            .iter()
-            .map(|t| EditTrack {
-                id: t.id,
-                name: t.name.clone(),
-                path: t.path.clone(),
-                length_ms: t.length_ms,
-                gain_db: t.gain_db,
-                muted: t.muted,
-                solo: t.solo,
-                audible: model.audible(t),
-                peaks: session.peaks.contains_key(&t.id),
-                clips: t.clips.clone(),
-            })
-            .collect(),
+        tracks: tracks_of(session, model),
         loading: session.loading.clone(),
         length_ms: model.length(),
         can_undo: session.history.can_undo(),
@@ -462,6 +459,25 @@ fn snapshot(session: &Session) -> EditSnapshot {
         exported: session.exported.clone(),
         error: session.error,
     }
+}
+
+fn tracks_of(session: &Session, model: &EditModel) -> Vec<EditTrack> {
+    model
+        .tracks
+        .iter()
+        .map(|t| EditTrack {
+            id: t.id,
+            name: t.name.clone(),
+            path: t.path.clone(),
+            length_ms: t.length_ms,
+            gain_db: t.gain_db,
+            muted: t.muted,
+            solo: t.solo,
+            audible: model.audible(t),
+            peaks: session.peaks.contains_key(&t.id),
+            clips: t.clips.clone(),
+        })
+        .collect()
 }
 
 /// `Mix.flac` + `Lena` -> `Mix - Lena.flac`
