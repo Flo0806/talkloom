@@ -13,6 +13,10 @@ Stack: Tauri 2 + Rust core, frontend Vue 3 + TypeScript + Vite, plain CSS with d
 - Stages, each accepted by Flo on its own: 1. shell + Record (Linux), 2. Transcribe, 3. Edit.
 - Talk before code, investigate before changing, one usable step at a time.
 - Rust tooling: use what is modern and common, no need to ask.
+- Keep Flo's PC usable (2026-12-01): cargo is capped at 4 jobs (`src-tauri/.cargo/config.toml`).
+  Run own builds with `nice -n 19 ionice -c3`, prefer `cargo check` over `cargo build`, and
+  run GPU transcription tests only when Flo agrees or at night. Flo runs the app with
+  `pnpm dev:app` (no Rust rebuild on every save); tell him when a restart is worth it.
 
 ## Architecture
 

@@ -1,0 +1,6 @@
+# Leaves room for the running app and everything else on the machine while building.
+[build]
+jobs = 4
+
+[env]
+CMAKE_BUILD_PARALLEL_LEVEL = "4"
