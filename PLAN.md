@@ -162,7 +162,7 @@ store's position and remaining-time maths. Property tests with `fast-check` wher
 
 Accept: all pass; each new rule has a sabotage probe that fails.
 
-### [ ] G5 - UI journeys and layout (Playwright WebKit, mocked backend)
+### [x] G5 - UI journeys and layout (Playwright WebKit, mocked backend)
 
 Journeys:
 
@@ -177,6 +177,29 @@ light and dark, no two visible text boxes overlap in any bar or header, and noth
 
 Accept: journeys pass 20 times in a row (flaky hunt); overlap check passes; visual baselines
 stored for home, record, transcribe and edit.
+
+Result:
+- `e2e/mock/backend.ts` now plays the engine (sources, recording clock, finished files), the
+  model download, a transcription run, the dialogs (file pick, save, ask with own labels) and
+  the editor (commands recorded, undo possible). It never copies Rust's edit rules.
+- Journeys: `record.spec.ts` (two sources, "Beides", the clock runs, sources locked, saved,
+  "Transkribieren" hands over the tracks without the mix), `transcribe.spec.ts` (model download,
+  add, rename, run with "1 von 2", done, "Neues Transkript" asks and "Abbrechen" keeps
+  everything), `edit.spec.ts` (add with a non-audio file named, marquee on one and on two tracks,
+  silence vs. remove, header drag docks at exactly 10.000 s then pushes, edge trim, the clip
+  menu with a disabled entry, undo/redo), plus `editor.spec.ts` from G1.
+- The edit journey found a real layout bug at once: at 1040 px with a marked stretch,
+  "Entfernen" lay over "Trennen" (the context group needs 370 px, it got 277). The transport bar
+  now has three measured layouts: one row with tool labels, one row with icons, two rows below
+  880 px (context under the controls, with a quiet hint when nothing is chosen).
+- `layout.spec.ts`: ten states (home, record x3, transcribe, edit x5 incl. marked, clip,
+  exporting, problem) at 760/1040/1600 px, light and dark: no two text pieces overlap and none is
+  cut off by its box. Sabotage: the old transport bar fails at 760 and 1040 (the overlap and a
+  cut-off problem message), as it should.
+- `visual.spec.ts`: baselines of home, record, transcribe and edit in light and dark
+  (`e2e/visual.spec.ts-snapshots/`).
+- Flaky hunt: all journeys and baselines 20 times in a row, 460/460 passed; the layout check 5
+  times, 30/30 passed.
 
 ### [ ] G6 - Transcription on a full session
 
