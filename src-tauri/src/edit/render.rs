@@ -1,10 +1,14 @@
 //! Turns an edit into sound: from any point of the timeline, the stereo mix of all tracks, each
 //! playing its clips and silence between them, with a short fade at every clip edge. Playback and
-//! export both use this, so what is heard is exactly what is exported.
+//! export both use this, so what is heard is exactly what is exported. The mix goes through the
+//! true-peak limiter; its look-ahead is rendered ahead, so timing stays exact.
 
 use std::collections::VecDeque;
 
-use super::model::{Clip, EditModel};
+use super::{
+    limiter::Limiter,
+    model::{Clip, EditModel},
+};
 use crate::media::{AudioError, Reader, Resampler};
 
 /// Long enough to hide the click of a cut, short enough not to be heard as a fade.
@@ -80,6 +84,7 @@ pub struct Renderer {
     /// Timeline frame of the next sample.
     position: u64,
     length: u64,
+    limiter: Limiter,
 }
 
 impl Renderer {
@@ -101,9 +106,11 @@ impl Renderer {
             rate,
             position: 0,
             length: 0,
+            limiter: Limiter::new(rate),
         };
         renderer.length = renderer.frames(model.length());
         renderer.set_mix(model);
+        renderer.prime()?;
         Ok(renderer)
     }
 
@@ -124,20 +131,36 @@ impl Renderer {
         for track in &mut self.tracks {
             track.next = None;
         }
-        Ok(())
+        self.limiter = Limiter::new(self.rate);
+        self.prime()
     }
 
     /// Fills `out` (interleaved stereo); returns the frames written, 0 at the end.
     pub fn render(&mut self, out: &mut [f32]) -> Result<usize, AudioError> {
         let n = (out.len() / CHANNELS).min((self.length - self.position) as usize);
         let out = &mut out[..n * CHANNELS];
+        self.mix(self.position + self.limiter.latency() as u64, out)?;
+        self.limiter.process(out);
+        self.position += n as u64;
+        Ok(n)
+    }
+
+    /// Feeds the limiter its look-ahead, so the next `render` starts exactly at `position`.
+    fn prime(&mut self) -> Result<(), AudioError> {
+        let mut ahead = vec![0.0; self.limiter.latency() * CHANNELS];
+        self.mix(self.position, &mut ahead)?;
+        self.limiter.process(&mut ahead);
+        Ok(())
+    }
+
+    /// The plain sum of all tracks for the timeline frames from `start`; silence past the end.
+    fn mix(&mut self, start: u64, out: &mut [f32]) -> Result<(), AudioError> {
         out.fill(0.0);
-        let (start, rate) = (self.position, self.rate);
+        let rate = self.rate;
         for track in &mut self.tracks {
             render_track(track, start, out, rate)?;
         }
-        self.position += n as u64;
-        Ok(n)
+        Ok(())
     }
 
     fn frames(&self, ms: u64) -> u64 {
@@ -401,6 +424,36 @@ mod tests {
         let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
         let _ = std::fs::remove_file(path);
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn a_track_turned_up_too_far_is_limited() {
+        let path = std::env::temp_dir().join(format!("talkloom-loud-{}.flac", std::process::id()));
+        let mut encoder = Encoder::create_float(&path, RATE, 2).unwrap();
+        let tone: Vec<f32> = (0..2 * R)
+            .flat_map(|i| {
+                let v = (i as f32 / RATE as f32 * 2.0 * std::f32::consts::PI * 997.0).sin() * 0.5;
+                [v, v]
+            })
+            .collect();
+        encoder.write_float(&tone).unwrap();
+        encoder.finish().unwrap();
+        let mut m = model(&[(path.clone(), 2)]);
+        m.apply(&EditCommand::SetGain {
+            track: 1,
+            gain_db: 12.0,
+        });
+        let mut renderer = Renderer::new(&m, RATE).unwrap();
+        let out = render_all(&mut renderer);
+        renderer.seek(700).unwrap();
+        let after_seek = render_all(&mut renderer);
+        let _ = std::fs::remove_file(path);
+        let mut meter = ebur128::EbuR128::new(2, RATE, ebur128::Mode::TRUE_PEAK).unwrap();
+        meter.add_frames_f32(&out).unwrap();
+        meter.add_frames_f32(&after_seek).unwrap();
+        let peak = 20.0 * meter.true_peak(0).unwrap().log10();
+        assert!(peak <= -1.0, "true peak {peak:.3} dBTP");
+        assert!(peak > -2.0, "true peak {peak:.3} dBTP");
     }
 
     #[test]
