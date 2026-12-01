@@ -158,8 +158,10 @@ Editor rules Flo set (keep them):
   track head toggles it in the selection, split affects only the chosen clip's track, right-click
   menus short with verbs, groups, red for deleting, unavailable entries dimmed.
 - Two ways to delete a marked stretch: "Entfernen" (closes the gap) and "Durch Stille ersetzen".
-- Transport bar in three fixed zones (transport + LCD time, context actions, tools); text must
-  never overlap at any window width.
+- Transport bar in three zones (transport + LCD time, context actions, tools). Text must never
+  overlap at any window width: one row with tool labels when wide, icons only in the middle, two
+  rows (context under the controls) when narrow; widths measured, `e2e/layout.spec.ts` checks
+  760/1040/1600 px in light and dark.
 
 Working with Flo on this project (2026-12-01):
 
@@ -170,6 +172,27 @@ Working with Flo on this project (2026-12-01):
 - sudo only in Flo's own terminal; give him the command.
 - No version bump, tag, release or push without Flo.
 
-Next: the hardening goal run in `PLAN.md` (G0 to G8). After that Flo has ideas for the editor;
+## Hardening goal run (2026-12-01/02)
+
+`PLAN.md` has every slice with its result and numbers. What changed for the next session:
+
+- `pnpm verify` is the one gate (see CLAUDE.md). E2E runs in WebKit against `e2e/mock/`, which
+  plays the backend (engine, worker, editor) and records the commands the UI sends.
+- Editor rounded off: vertical scrolling with an own ruler strip, zoom buttons in the corner
+  above the heads, Ctrl+A / Escape, a -1 dBTP true-peak limiter (`edit/limiter.rs`) in the one
+  render path, clear problem states, missing files waiting aside with their cuts.
+- Rules found by tests and now enforced: no clip under 50 ms (a split that close to an edge does
+  nothing, a cut takes slivers along); tracks added outside commands stay in every undo state;
+  track ids are never reused; an export is all or nothing and never damages an existing file.
+- Headless modes for scripts: `talkloom --transcript <files>`, `talkloom --export <edit> <out>`.
+- An independent review found nine crash/data-loss risks in stages 2 and 3; seven are fixed
+  (emptied tracks coming back, per-track export replacing files, silent save failures,
+  background work landing in a newer edit or project, stuck play button, drifting waveforms at
+  22.05 kHz, transcripts written in place). Two are design questions for Flo at the top of
+  `PLAN.md` (renamed folders, hand edits in `Transkript.md`).
+- Background work in the editor carries its session id; in transcription a run carries its
+  project folder. Keep that when adding new background jobs.
+
+Next: Flo reviews the goal run. After that Flo has ideas for the editor;
 candidates: shorten pauses, edit by text, filler words, noise reduction, automatic sync, copy and
 paste; before 1.0: UI in English and German, about dialog with version and new icon.

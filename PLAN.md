@@ -14,6 +14,16 @@ projects) and stage 3 (editor with clips: split, move with docking and pushing, 
 context menu, loudness, export) are accepted by Flo and committed. 73 Rust tests, no frontend
 tests, no E2E yet.
 
+## For Flo (questions from the run, nothing blocked)
+
+1. **Renamed or moved folders:** cuts and transcripts are remembered per folder path. After a
+   rename the edit opens empty and a transcript starts over (the stored work is untouched, just
+   not found). Options: find the old store by the files' names and sizes, or ask "Ist das die
+   Runde von vorher?". Your call, not built.
+2. **Hand edits in `Transkript.md`:** every change in the app (a name, a new file) writes the
+   transcript anew, so edits made in a text editor are lost. Options: leave a file alone once it
+   was changed outside the app and write `Transkript 2.md`, or say so in the app. Your call.
+
 ## Rules for the run
 
 - Commit per slice on `main` (one-line Conventional Commit, no body, no trailers).
@@ -87,6 +97,7 @@ Accept:
 - Nothing here changes how existing gestures behave.
 
 Result:
+
 - Timeline: own ruler strip on top, lanes scroll both ways, heads follow (also by wheel over the
   heads). Zoom buttons -/+, "Alles", "Auswahl" in the corner above the heads, plus Ctrl +/-/0;
   drawing moved to `src/timeline.ts`. Escape during a drag puts the clip back.
@@ -145,6 +156,7 @@ Accept: reference comparison passes; export of the excerpt below 10 s on Flo's m
 of a 3 h track export below 500 MB (`/usr/bin/time -v`).
 
 Result:
+
 - `edit/render_reference.rs`: six 60 s noise files, random edits (splits, removes with and
   without gap, moves, trims, track moves) until 200 clips, three seeds; the render matches the
   reference built from the decoded files **bit for bit** outside the 10 ms fades, also after a
@@ -179,6 +191,7 @@ Accept: journeys pass 20 times in a row (flaky hunt); overlap check passes; visu
 stored for home, record, transcribe and edit.
 
 Result:
+
 - `e2e/mock/backend.ts` now plays the engine (sources, recording clock, finished files), the
   model download, a transcription run, the dialogs (file pick, save, ask with own labels) and
   the editor (commands recorded, undo possible). It never copies Rust's edit rules.
@@ -212,7 +225,7 @@ S1/S5 of the previous plan, still open:
 
 Accept: finishes without error, peak memory below 1.5 GB, checker passes; numbers recorded here.
 
-### [ ] G7 - Package
+### [x] G7 - Package
 
 - `.deb` depends on PipeWire, WebKit, GTK, Vulkan and ALSA (`dpkg-deb -f`); `ldd` on the packaged
   binary finds every library.
@@ -220,6 +233,17 @@ Accept: finishes without error, peak memory below 1.5 GB, checker passes; number
   and export are callable headless).
 
 Accept: checks pass; `.deb` path and size recorded here.
+
+Result: `src-tauri/target/release/bundle/deb/Talkloom_0.1.0_amd64.deb`, 18.6 MiB (19 468 166
+bytes), built with `pnpm tauri build --bundles deb` (8 min at two jobs, LTO). Depends:
+`libpipewire-0.3-0t64 | libpipewire-0.3-0, libvulkan1, libasound2t64 | libasound2,
+libwebkit2gtk-4.1-0, libgtk-3-0`. Every library the binary links directly (`readelf` NEEDED)
+belongs to a listed package or one they pull in (cairo, soup, glib, gdk-pixbuf, dbus, JSC via
+WebKit/GTK; libc, libstdc++, libgcc are essential); `ldd` on the packaged binary finds all;
+`apt-get install --simulate` resolves on Ubuntu 26.04 (`libgtk-3-0` is provided by
+`libgtk-3-0t64`). The packaged release binary, no window: `--transcript` on the 6-track 5-min
+excerpt 30.5 s, 347 MB peak, checker 72/74 on speech and 0 failures; `--export` of the
+20-cut edit 1.5 s, 53 MB, 4:30 long.
 
 ### [ ] G8 - Hand-over
 
@@ -232,6 +256,39 @@ Accept: checks pass; `.deb` path and size recorded here.
   real finding becomes a test and a fix.
 
 Accept: documents match the code; review findings fixed or listed here with a reason.
+
+Review (independent agent, read-only, stage 2 and 3, crash and data-loss risks). Every finding
+checked in the code first; fixed with a test where a test can reach it:
+
+1. Emptied tracks came back full: deleting every clip of a track, then adding a file or
+   reopening, gave the track its whole file again and saved that. Fixed (`complete()` only
+   fills a fresh or first-version edit, new tracks get their clip from `add_track`); unit tests
+   plus a "save and reopen changes nothing" step in the property test (sabotage: fails).
+2. Per-track export could replace files and then delete them on a later failure, and two tracks
+   of the same name wrote one file. Fixed: `export_all` renders all files first and puts them in
+   place only together; names are made unique ("… 2"). Tests for both.
+3. Failed saves of the cuts were silent and an unreadable store was overwritten. Fixed: new
+   message "Deine Schnitte konnten nicht gespeichert werden…" (journey covers it); the
+   unreadable store is renamed to `.json.unreadable` and kept.
+4. Renamed folder loses track of its work: by design, question 1 above.
+5. Transcript written in place: now written whole and renamed (test: no `.part` left). Hand
+   edits: question 2 above.
+6. Background work not tied to its edit (a file loading, loudness or an export finishing into
+   an edit opened meanwhile; a new job reviving a stopped export). Fixed: every session has an
+   id that loads, loudness, export progress and results check; one cancel flag per job. Needs
+   the running app to test; reasoned in the code.
+7. Play button stuck on "Pause" when playback cannot start: Rust now also reports "not
+   playing" on that path.
+8. Waveforms drifted for rates like 22.05 kHz (about 8 s per hour) and a cache cut short by a
+   kill was trusted. Fixed (each frame to its exact 10 ms; caches written whole, checked by
+   length, old caches recomputed); test at 22.05 kHz with a level change at exactly 30 s
+   (red before: 6014 values instead of 6000). A 0 Hz header is an error, not a panic.
+9. Transcription worker: a stopped worker's buffered results could land in a project opened
+   after it, and its end could clear a newly started run. Fixed: results only for the project
+   the run began in, nothing read after a stop, a run only clears itself. Discarding keeps the
+   project when moving to the trash fails. Losing a long file stopped at 90 % is by design
+   (results are stored per finished file).
+   Also fixed: WAV header size near the 4 GB limit (saturating).
 
 ## Not in this run
 
