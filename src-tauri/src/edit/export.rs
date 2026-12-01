@@ -1,0 +1,212 @@
+//! Writes an edit to a file: the mix, or one file per track. FLAC or WAV by the file extension.
+
+use std::{
+    fs::File,
+    io::{self, BufWriter, Seek, SeekFrom, Write},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use thiserror::Error;
+
+use super::{
+    model::EditModel,
+    render::{CHANNELS, Renderer},
+};
+use crate::flac::Encoder;
+
+pub const RATE: u32 = 48_000;
+const BLOCK_FRAMES: usize = 8192;
+
+#[derive(Debug, Error)]
+pub enum ExportError {
+    #[error("cannot read a track")]
+    Read,
+    #[error("cannot write the file")]
+    Write,
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Renders `model` into `path`; `progress` gets 0..1.
+pub fn export(
+    model: &EditModel,
+    path: &Path,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(f32),
+) -> Result<(), ExportError> {
+    let mut renderer = Renderer::new(model, RATE).map_err(|_| ExportError::Read)?;
+    let total = (model.edited_length() * u64::from(RATE) / 1000).max(1);
+    let wav = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    let mut sink: Box<dyn Sink> = if wav {
+        Box::new(Wav::create(path).map_err(|_| ExportError::Write)?)
+    } else {
+        Box::new(
+            Encoder::create_float(path, RATE, CHANNELS as u32).map_err(|_| ExportError::Write)?,
+        )
+    };
+    let mut buffer = vec![0.0; BLOCK_FRAMES * CHANNELS];
+    let mut done = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(sink);
+            let _ = std::fs::remove_file(path);
+            return Err(ExportError::Cancelled);
+        }
+        let frames = renderer
+            .render(&mut buffer)
+            .map_err(|_| ExportError::Read)?;
+        if frames == 0 {
+            break;
+        }
+        sink.write(&buffer[..frames * CHANNELS])
+            .map_err(|_| ExportError::Write)?;
+        done += frames as u64;
+        progress((done as f64 / total as f64).min(1.0) as f32);
+    }
+    sink.finish().map_err(|_| ExportError::Write)
+}
+
+trait Sink {
+    fn write(&mut self, samples: &[f32]) -> io::Result<()>;
+    fn finish(self: Box<Self>) -> io::Result<()>;
+}
+
+impl Sink for Encoder {
+    fn write(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.write_float(samples).map_err(io::Error::other)
+    }
+    fn finish(self: Box<Self>) -> io::Result<()> {
+        Encoder::finish(*self).map_err(io::Error::other)
+    }
+}
+
+/// 16-bit PCM WAV, the format every program opens.
+struct Wav {
+    file: BufWriter<File>,
+    bytes: u32,
+}
+
+impl Wav {
+    fn create(path: &Path) -> io::Result<Self> {
+        let mut wav = Self {
+            file: BufWriter::new(File::create(path)?),
+            bytes: 0,
+        };
+        wav.header()?;
+        Ok(wav)
+    }
+
+    fn header(&mut self) -> io::Result<()> {
+        let channels = CHANNELS as u16;
+        let block = channels * 2;
+        self.file.write_all(b"RIFF")?;
+        self.file.write_all(&(36 + self.bytes).to_le_bytes())?;
+        self.file.write_all(b"WAVEfmt ")?;
+        self.file.write_all(&16u32.to_le_bytes())?;
+        self.file.write_all(&1u16.to_le_bytes())?;
+        self.file.write_all(&channels.to_le_bytes())?;
+        self.file.write_all(&RATE.to_le_bytes())?;
+        self.file
+            .write_all(&(RATE * u32::from(block)).to_le_bytes())?;
+        self.file.write_all(&block.to_le_bytes())?;
+        self.file.write_all(&16u16.to_le_bytes())?;
+        self.file.write_all(b"data")?;
+        self.file.write_all(&self.bytes.to_le_bytes())
+    }
+}
+
+impl Sink for Wav {
+    fn write(&mut self, samples: &[f32]) -> io::Result<()> {
+        for sample in samples {
+            let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            self.file.write_all(&value.to_le_bytes())?;
+        }
+        self.bytes = self.bytes.saturating_add((samples.len() * 2) as u32);
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> io::Result<()> {
+        // The sizes in the header are known only now.
+        self.file.seek(SeekFrom::Start(0))?;
+        self.header()?;
+        self.file.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::model::{EditCommand, Track};
+    use crate::media::Reader;
+
+    fn source(dir: &Path) -> std::path::PathBuf {
+        let path = dir.join("in.flac");
+        let mut encoder = Encoder::create_float(&path, RATE, 2).unwrap();
+        encoder
+            .write_float(&vec![0.25; RATE as usize * 2 * 4])
+            .unwrap();
+        encoder.finish().unwrap();
+        path
+    }
+
+    fn model(path: std::path::PathBuf) -> EditModel {
+        EditModel {
+            tracks: vec![Track {
+                id: 1,
+                path,
+                name: "A".into(),
+                length_ms: 4000,
+                gain_db: 0.0,
+                muted: false,
+                solo: false,
+            }],
+            cuts: Vec::new(),
+        }
+    }
+
+    fn frames(path: &Path) -> usize {
+        let mut reader = Reader::open(path).unwrap();
+        let (mut block, mut total) = (Vec::new(), 0);
+        while reader.next_block(&mut block) {
+            total += block.len() / reader.channels;
+        }
+        total
+    }
+
+    #[test]
+    fn flac_and_wav_have_the_edited_length() {
+        let dir = std::env::temp_dir().join(format!("talkloom-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = model(source(&dir));
+        m.apply(&EditCommand::Remove {
+            start_ms: 1000,
+            end_ms: 2500,
+        });
+        let cancel = AtomicBool::new(false);
+        for name in ["out.flac", "out.wav"] {
+            let out = dir.join(name);
+            let mut last = 0.0;
+            export(&m, &out, &cancel, |p| last = p).unwrap();
+            assert_eq!(frames(&out), RATE as usize * 5 / 2, "{name}");
+            assert!((last - 1.0).abs() < 1e-6);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_export_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("talkloom-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = model(source(&dir));
+        let out = dir.join("out.flac");
+        let result = export(&m, &out, &AtomicBool::new(true), |_| {});
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
