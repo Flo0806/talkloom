@@ -166,13 +166,22 @@ Result:
   FLAC 1.7 s, WAV 1.3 s, 53 MB peak. One 2:55 h track: 45 s, 52 MB peak. The mix of all six
   2:55 h tracks: 60 s, 53 MB peak. Memory does not grow with length.
 
-### [ ] G4 - Frontend logic tests (Vitest)
+### [x] G4 - Frontend logic tests (Vitest)
 
 `format.ts` (durations, bytes, remaining time, language names), `names.ts` (audio files,
 `transcribable`), `edit.ts` (clip lookup, selection with tracks, toggling a track), the transcribe
 store's position and remaining-time maths. Property tests with `fast-check` where there are inputs.
 
 Accept: all pass; each new rule has a sabotage probe that fails.
+
+Result: 23 tests in `src/*.test.ts` (format, names, edit, transcribe), fast-check properties for
+durations (read back to the second), bytes (MB/GB border), remaining time (never 60 Min.), file
+names (Linux and Windows), audio extensions, `transcribable`, clip lookup and double track
+toggles. The transcribe store runs against mocked `listen`/`invoke`, so no test-only exports.
+Twelve sabotage probes (one per rule), each fails. Found on the way: `start()` kept the last
+run's current file, so the first file of a new run could count as a 0 s file in the time
+estimate (now reset); a bare name like `flac` without a folder counted as audio (now by the
+file name's extension).
 
 ### [x] G5 - UI journeys and layout (Playwright WebKit, mocked backend)
 
@@ -214,7 +223,7 @@ Result:
 - Flaky hunt: all journeys and baselines 20 times in a row, 460/460 passed; the layout check 5
   times, 30/30 passed.
 
-### [ ] G6 - Transcription on a full session
+### [x] G6 - Transcription on a full session
 
 S1/S5 of the previous plan, still open:
 
@@ -224,6 +233,15 @@ S1/S5 of the previous plan, still open:
   real speech of their speaker (energy check as used on 2026-12-01).
 
 Accept: finishes without error, peak memory below 1.5 GB, checker passes; numbers recorded here.
+
+Result: the full Craig session (6 tracks of 2:52-2:55 h, about 17.5 h of audio) through the
+release binary (`talkloom --transcript`, the app's own path, Vulkan GPU, `nice -n 19`):
+**17:03 min**, **988 MB peak** (`/usr/bin/time -v`, worker included), exit 0.
+`scripts/check-transcript.py`: 1587 turns, 2647 segments, 2567/2647 (97.0 %) on speech of their
+speaker, all 6 speakers, no hallucination line, no empty turn, word times in order: 0 failures.
+The checker on older transcripts of the excerpt made with the dropped window packing fails
+(55/80, 10/15 on speech), and on copies with an injected ZDF credit, words going back in time or
+an empty turn it fails too. The transcript stays in the scratchpad (Flo's data, not committed).
 
 ### [x] G7 - Package
 
@@ -245,7 +263,7 @@ WebKit/GTK; libc, libstdc++, libgcc are essential); `ldd` on the packaged binary
 excerpt 30.5 s, 347 MB peak, checker 72/74 on speech and 0 failures; `--export` of the
 20-cut edit 1.5 s, 53 MB, 4:30 long.
 
-### [ ] G8 - Hand-over
+### [x] G8 - Hand-over
 
 - README for people (install, record, transcribe, edit) and for developers (setup, `pnpm verify`,
   architecture in a few lines, the PC-friendly build settings).
