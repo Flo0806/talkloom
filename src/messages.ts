@@ -62,5 +62,7 @@ export function describeEditError(error: EditError, file: string | null = null):
       return "Die Datei konnte nicht gespeichert werden. Ist genug Platz frei? Sonst wähl beim Exportieren einen anderen Ordner.";
     case "cancelled":
       return "Export abgebrochen. Es wurde nichts gespeichert.";
+    case "notSaved":
+      return "Deine Schnitte konnten nicht gespeichert werden. Ist genug Platz auf der Festplatte frei?";
   }
 }

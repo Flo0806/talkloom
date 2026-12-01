@@ -3,7 +3,7 @@
 use std::{
     fs::File,
     io::{self, BufWriter, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -71,14 +71,44 @@ pub fn export(
     cancel: &AtomicBool,
     progress: impl FnMut(f32),
 ) -> Result<(), ExportError> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-    let partial = path.with_file_name(format!(".{}.part", name.unwrap_or_default()));
-    let result = write(model, path, &partial, cancel, progress)
-        .and_then(|()| std::fs::rename(&partial, path).map_err(|_| ExportError::Write));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
+    export_all(&[(path.to_owned(), model.clone())], cancel, progress)
+}
+
+/// Several files as one export: all are rendered next to their place first and only then put
+/// there together. A failure or a stop leaves every existing file as it was and no new one.
+pub fn export_all(
+    targets: &[(PathBuf, EditModel)],
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(f32),
+) -> Result<(), ExportError> {
+    let count = targets.len().max(1) as f32;
+    let partials: Vec<PathBuf> = targets.iter().map(|(path, _)| partial(path)).collect();
+    let clean = |partials: &[PathBuf]| {
+        for p in partials {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+    for (index, ((path, model), part)) in targets.iter().zip(&partials).enumerate() {
+        let result = write(model, path, part, cancel, |f| {
+            progress((index as f32 + f) / count);
+        });
+        if let Err(error) = result {
+            clean(&partials);
+            return Err(error);
+        }
     }
-    result
+    for (at, ((path, _), part)) in targets.iter().zip(&partials).enumerate() {
+        if std::fs::rename(part, path).is_err() {
+            clean(&partials[at..]);
+            return Err(ExportError::Write);
+        }
+    }
+    Ok(())
+}
+
+fn partial(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!(".{}.part", name.unwrap_or_default()))
 }
 
 fn write(
@@ -268,6 +298,40 @@ mod tests {
             2,
             "only in.flac and out.flac"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn several_files_are_all_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("talkloom-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = model(source(&dir));
+        let mut broken = good.clone();
+        broken.tracks[0].path = dir.join("gone.flac");
+        let (mix, track) = (dir.join("Mix.flac"), dir.join("Mix - A.flac"));
+        std::fs::write(&mix, b"older export").unwrap();
+        let result = export_all(
+            &[(mix.clone(), good.clone()), (track.clone(), broken)],
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Read)));
+        assert_eq!(std::fs::read(&mix).unwrap(), b"older export");
+        assert!(!track.exists());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "in.flac and Mix.flac"
+        );
+        export_all(
+            &[(mix.clone(), good.clone()), (track.clone(), good)],
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(frames(&mix), RATE as usize * 4);
+        assert_eq!(frames(&track), RATE as usize * 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

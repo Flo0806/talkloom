@@ -297,6 +297,8 @@ pub enum EditError {
     Write,
     /// Not a failure: the export was stopped and nothing was kept.
     Cancelled,
+    /// The cuts could not be saved (disk full, data folder not writable).
+    NotSaved,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

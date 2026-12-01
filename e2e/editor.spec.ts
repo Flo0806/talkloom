@@ -102,6 +102,7 @@ const problems: [Partial<EditSnapshot>, RegExp, "error" | "quiet"][] = [
   [{ error: "playback" }, /Wiedergabe ließ sich nicht starten/, "error"],
   [{ error: "write" }, /anderen Ordner/, "error"],
   [{ error: "cancelled" }, /Export abgebrochen/, "quiet"],
+  [{ error: "notSaved" }, /Schnitte konnten nicht gespeichert werden/, "error"],
 ];
 
 for (const [state, text, tone] of problems) {

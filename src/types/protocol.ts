@@ -105,7 +105,7 @@ export type EditTrack = {
   clips: Clip[];
 };
 
-export type EditError = "unreadable" | "noOutput" | "playback" | "write" | "cancelled";
+export type EditError = "unreadable" | "noOutput" | "playback" | "write" | "cancelled" | "notSaved";
 
 export type EditSnapshot = {
   folder: string;

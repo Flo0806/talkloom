@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -31,6 +31,10 @@ pub const PLAYHEAD_EVENT: &str = "playhead";
 const PLAYHEAD_EVERY: Duration = Duration::from_millis(33);
 
 struct Session {
+    /// Which opening of an edit this is: background work only touches the session it began in.
+    id: u64,
+    /// Stops the running job; one flag per job, so a new job never revives a stopped one.
+    cancel: Arc<AtomicBool>,
     store: PathBuf,
     folder: PathBuf,
     model: EditModel,
@@ -53,11 +57,18 @@ impl Session {
     }
 }
 
+/// A background job and the session it belongs to.
+struct Job {
+    session: u64,
+    cancel: Arc<AtomicBool>,
+    model: EditModel,
+}
+
 pub struct Editor {
     app: AppHandle,
     session: Mutex<Option<Session>>,
     playback: Mutex<Option<Playback>>,
-    cancel_job: Arc<AtomicBool>,
+    sessions: AtomicU64,
 }
 
 fn store_dir() -> PathBuf {
@@ -76,7 +87,7 @@ impl Editor {
             app,
             session: Mutex::new(None),
             playback: Mutex::new(None),
-            cancel_job: Arc::new(AtomicBool::new(false)),
+            sessions: AtomicU64::new(0),
         })
     }
 
@@ -93,7 +104,8 @@ impl Editor {
             if session.is_none()
                 && let Some(folder) = paths.first().and_then(|p| p.parent())
             {
-                let opened = open_session(folder);
+                let id = self.sessions.fetch_add(1, Ordering::Relaxed) + 1;
+                let opened = open_session(folder, id);
                 reread.extend(opened.model.tracks.iter().map(|t| (t.id, t.path.clone())));
                 *session = Some(opened);
             }
@@ -123,22 +135,25 @@ impl Editor {
             }
         }
         self.emit();
+        let Some(session_id) = self.session().as_ref().map(|s| s.id) else {
+            return gone;
+        };
         // Tracks remembered from before only need their waveform; new files are read in fully.
         for (id, path) in reread {
-            self.load(Some(id), path);
+            self.load(session_id, Some(id), path);
         }
         for path in fresh {
-            self.load(None, path);
+            self.load(session_id, None, path);
         }
         gone
     }
 
-    fn load(self: &Arc<Self>, id: Option<u32>, path: PathBuf) {
+    fn load(self: &Arc<Self>, session_id: u64, id: Option<u32>, path: PathBuf) {
         let this = self.clone();
         std::thread::spawn(move || {
             let result = peaks::load(&path, &peaks::default_cache_dir());
             let mut session = this.session();
-            let Some(session) = session.as_mut() else {
+            let Some(session) = session.as_mut().filter(|s| s.id == session_id) else {
                 return;
             };
             session.loading.retain(|p| p != &path);
@@ -207,7 +222,7 @@ impl Editor {
     }
 
     pub fn command(self: &Arc<Self>, command: &EditCommand) {
-        self.change(|s| {
+        self.change(None, |s| {
             let mut model = std::mem::take(&mut s.model);
             s.history.apply(&mut model, command);
             s.model = model;
@@ -215,7 +230,7 @@ impl Editor {
     }
 
     pub fn undo(self: &Arc<Self>) {
-        self.change(|s| {
+        self.change(None, |s| {
             let mut model = std::mem::take(&mut s.model);
             s.history.undo(&mut model);
             s.model = model;
@@ -223,18 +238,22 @@ impl Editor {
     }
 
     pub fn redo(self: &Arc<Self>) {
-        self.change(|s| {
+        self.change(None, |s| {
             let mut model = std::mem::take(&mut s.model);
             s.history.redo(&mut model);
             s.model = model;
         });
     }
 
-    /// The one place every edit passes: save, keep playback in step, tell the window.
-    fn change(self: &Arc<Self>, edit: impl FnOnce(&mut Session)) {
+    /// The one place every edit passes: save, keep playback in step, tell the window. With
+    /// `only_in`, the change is dropped when another edit has been opened meanwhile.
+    fn change(self: &Arc<Self>, only_in: Option<u64>, edit: impl FnOnce(&mut Session)) {
         let (timeline_changed, model) = {
             let mut session = self.session();
-            let Some(session) = session.as_mut() else {
+            let Some(session) = session
+                .as_mut()
+                .filter(|s| only_in.is_none_or(|id| s.id == id))
+            else {
                 return;
             };
             let before = session.model.clone();
@@ -271,8 +290,9 @@ impl Editor {
 
     pub fn close(&self) {
         self.pause();
-        self.cancel_job.store(true, Ordering::Relaxed);
-        *self.session() = None;
+        if let Some(session) = self.session().take() {
+            session.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn play(self: &Arc<Self>, from_ms: u64) {
@@ -294,6 +314,14 @@ impl Editor {
                     };
                     session.fail(error, None);
                 }
+                // The window set itself to playing; without this it would wait forever.
+                let _ = self.app.emit(
+                    PLAYHEAD_EVENT,
+                    Playhead {
+                        playing: false,
+                        position_ms: from_ms,
+                    },
+                );
                 self.emit();
             }
         }
@@ -344,102 +372,104 @@ impl Editor {
     }
 
     pub fn match_loudness(self: &Arc<Self>) {
-        let Some(tracks) = self.start_job(EditJob::Loudness) else {
+        let Some(job) = self.start_job(EditJob::Loudness) else {
             return;
         };
         let this = self.clone();
         std::thread::spawn(move || {
+            let tracks = &job.model.tracks;
             let mut gains = Vec::new();
             for (index, track) in tracks.iter().enumerate() {
-                if this.cancel_job.load(Ordering::Relaxed) {
-                    return this.end_job(None);
+                if job.cancel.load(Ordering::Relaxed) {
+                    return this.end_job(job.session, None);
                 }
                 let measured = loudness::measure(&track.path).ok().flatten();
                 gains.push((track.id, loudness::gain_for(measured)));
-                this.job_progress((index + 1) as f32 / tracks.len() as f32);
+                this.job_progress(job.session, (index + 1) as f32 / tracks.len() as f32);
             }
-            this.end_job(None);
-            this.command(&EditCommand::SetGains { gains });
+            this.end_job(job.session, None);
+            this.change(Some(job.session), |s| {
+                let mut model = std::mem::take(&mut s.model);
+                s.history
+                    .apply(&mut model, &EditCommand::SetGains { gains });
+                s.model = model;
+            });
         });
     }
 
     /// Writes the mix to `path`, and with `per_track` one more file per track next to it.
     pub fn export(self: &Arc<Self>, path: PathBuf, per_track: bool) {
-        if self.start_job(EditJob::Export).is_none() {
-            return;
-        }
-        let Some(model) = self.session().as_ref().map(|s| s.model.clone()) else {
+        let Some(job) = self.start_job(EditJob::Export) else {
             return;
         };
         let this = self.clone();
         std::thread::spawn(move || {
-            let mut jobs = vec![(path.clone(), model.clone())];
+            let model = &job.model;
+            let mut targets = vec![(path.clone(), model.clone())];
             if per_track {
                 for track in &model.tracks {
                     let mut single = model.clone();
                     single.tracks.retain(|t| t.id == track.id);
                     single.tracks[0].solo = false;
-                    jobs.push((sibling(&path, &track.name), single));
+                    let taken: Vec<&Path> = targets.iter().map(|(p, _)| p.as_path()).collect();
+                    let target = sibling(&path, &track.name, &taken);
+                    targets.push((target, single));
                 }
             }
-            let count = jobs.len() as f32;
-            let mut written = Vec::new();
-            for (index, (target, model)) in jobs.into_iter().enumerate() {
-                let result = export::export(&model, &target, &this.cancel_job, |f| {
-                    this.job_progress((index as f32 + f) / count);
-                });
-                let failed = match result {
-                    Ok(()) => {
-                        written.push(target);
-                        continue;
-                    }
-                    Err(export::ExportError::Cancelled) => EditError::Cancelled,
-                    Err(export::ExportError::Read) => EditError::Unreadable,
-                    Err(export::ExportError::Write) => EditError::Write,
-                };
-                // All or nothing: a stopped export leaves no half set of files behind.
-                for file in &written {
-                    let _ = fs::remove_file(file);
-                }
-                return this.end_job(Some(failed));
+            let result = export::export_all(&targets, &job.cancel, |f| {
+                this.job_progress(job.session, f);
+            });
+            let error = match result {
+                Ok(()) => None,
+                Err(export::ExportError::Cancelled) => Some(EditError::Cancelled),
+                Err(export::ExportError::Read) => Some(EditError::Unreadable),
+                Err(export::ExportError::Write) => Some(EditError::Write),
+            };
+            if error.is_none()
+                && let Some(session) = this.session().as_mut().filter(|s| s.id == job.session)
+            {
+                session.exported = targets.into_iter().map(|(p, _)| p).collect();
             }
-            if let Some(session) = this.session().as_mut() {
-                session.exported = written;
-            }
-            this.end_job(None);
+            this.end_job(job.session, error);
         });
     }
 
     pub fn cancel_job(&self) {
-        self.cancel_job.store(true, Ordering::Relaxed);
+        if let Some(session) = self.session().as_ref() {
+            session.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
-    fn start_job(&self, job: EditJob) -> Option<Vec<Track>> {
-        let tracks = {
+    fn start_job(&self, kind: EditJob) -> Option<Job> {
+        let job = {
             let mut session = self.session();
             let session = session.as_mut()?;
             if session.job.is_some() {
                 return None;
             }
-            session.job = Some(job);
+            session.job = Some(kind);
             session.job_fraction = 0.0;
             session.exported.clear();
-            session.model.tracks.clone()
+            session.cancel = Arc::new(AtomicBool::new(false));
+            Job {
+                session: session.id,
+                cancel: session.cancel.clone(),
+                model: session.model.clone(),
+            }
         };
-        self.cancel_job.store(false, Ordering::Relaxed);
         self.emit();
-        Some(tracks)
+        Some(job)
     }
 
-    fn job_progress(&self, fraction: f32) {
-        if let Some(session) = self.session().as_mut() {
+    fn job_progress(&self, session_id: u64, fraction: f32) {
+        if let Some(session) = self.session().as_mut().filter(|s| s.id == session_id) {
             session.job_fraction = fraction;
         }
         self.emit();
     }
 
-    fn end_job(&self, error: Option<EditError>) {
-        if let Some(session) = self.session().as_mut() {
+    fn end_job(&self, session_id: u64, error: Option<EditError>) {
+        if let Some(session) = self.session().as_mut().filter(|s| s.id == session_id) {
             session.job = None;
             session.error = error;
             session.error_file = None;
@@ -458,12 +488,16 @@ impl Editor {
     }
 }
 
-fn open_session(folder: &Path) -> Session {
+fn open_session(folder: &Path, id: u64) -> Session {
     let store = store_dir().join(format!("{}.json", folder_key(folder)));
-    let mut model: EditModel = fs::read(&store)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let mut model: EditModel = match fs::read(&store) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            // Unreadable cuts are put aside, never overwritten by the next save.
+            let _ = fs::rename(&store, store.with_extension("json.unreadable"));
+            EditModel::default()
+        }),
+        Err(_) => EditModel::default(),
+    };
     // A file that is gone cannot be played; its track waits aside with its cuts until it is back.
     let (present, missing) = std::mem::take(&mut model.tracks)
         .into_iter()
@@ -471,6 +505,8 @@ fn open_session(folder: &Path) -> Session {
     model.tracks = present;
     model.complete();
     Session {
+        id,
+        cancel: Arc::new(AtomicBool::new(false)),
         store,
         folder: folder.to_owned(),
         model,
@@ -486,18 +522,22 @@ fn open_session(folder: &Path) -> Session {
     }
 }
 
-fn save(session: &Session) {
-    if let Some(dir) = session.store.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
+/// Writes the cuts at once (all of them, missing tracks included); a failure is shown, because
+/// cutting on without saving would lose the work on closing.
+fn save(session: &mut Session) {
     let mut stored = session.model.clone();
     stored.tracks.extend(session.missing.iter().cloned());
     stored.tracks.sort_by_key(|t| t.id);
-    if let Ok(bytes) = serde_json::to_vec(&stored) {
-        let partial = session.store.with_extension("json.part");
-        if fs::write(&partial, bytes).is_ok() {
-            let _ = fs::rename(partial, &session.store);
-        }
+    let partial = session.store.with_extension("json.part");
+    let written = session
+        .store
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| serde_json::to_vec(&stored).map_err(std::io::Error::other))
+        .and_then(|bytes| fs::write(&partial, bytes))
+        .and_then(|()| fs::rename(&partial, &session.store));
+    if written.is_err() {
+        session.fail(EditError::NotSaved, None);
     }
 }
 
@@ -538,8 +578,9 @@ fn tracks_of(session: &Session, model: &EditModel) -> Vec<EditTrack> {
         .collect()
 }
 
-/// `Mix.flac` + `Lena` -> `Mix - Lena.flac`
-fn sibling(path: &Path, name: &str) -> PathBuf {
+/// `Mix.flac` + `Lena` -> `Mix - Lena.flac`; `Mix - Lena 2.flac` when that name is `taken` already
+/// in this export (two tracks of the same name).
+fn sibling(path: &Path, name: &str, taken: &[&Path]) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -552,5 +593,30 @@ fn sibling(path: &Path, name: &str) -> PathBuf {
         .chars()
         .map(|c| if "/\\:*?\"<>|".contains(c) { ' ' } else { c })
         .collect();
-    path.with_file_name(format!("{stem} - {}.{ext}", clean.trim()))
+    let clean = clean.trim();
+    (1..)
+        .map(|n| match n {
+            1 => path.with_file_name(format!("{stem} - {clean}.{ext}")),
+            n => path.with_file_name(format!("{stem} - {clean} {n}.{ext}")),
+        })
+        .find(|candidate| !taken.contains(&candidate.as_path()))
+        .unwrap_or_else(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_track_names_never_collide() {
+        let mix = Path::new("/out/Mix.flac");
+        let first = sibling(mix, "Firefox - Tab", &[mix]);
+        assert_eq!(first, Path::new("/out/Mix - Firefox - Tab.flac"));
+        let second = sibling(mix, "Firefox - Tab", &[mix, &first]);
+        assert_eq!(second, Path::new("/out/Mix - Firefox - Tab 2.flac"));
+        assert_eq!(
+            sibling(mix, "a/b:c", &[]),
+            Path::new("/out/Mix - a b c.flac")
+        );
+    }
 }
