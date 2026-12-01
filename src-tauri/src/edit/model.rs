@@ -86,6 +86,15 @@ pub enum EditCommand {
         clip: u32,
         position_ms: u64,
     },
+    /// Drags one edge of a clip to a timeline time: inwards to shorten it, outwards to bring back
+    /// what was cut off, never past the start or end of the file.
+    #[serde(rename_all = "camelCase")]
+    TrimClip {
+        track: u32,
+        clip: u32,
+        edge: Edge,
+        at_ms: u64,
+    },
     /// Moves all clips of a track by the same amount.
     #[serde(rename_all = "camelCase")]
     MoveTrack {
@@ -119,6 +128,16 @@ pub enum EditCommand {
         track: u32,
     },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    Start,
+    End,
+}
+
+/// The shortest a clip can be trimmed to, so it never vanishes under the pointer.
+pub const MIN_CLIP_MS: u64 = 50;
 
 fn yes() -> bool {
     true
@@ -237,6 +256,42 @@ impl EditModel {
                 moved.position_ms = *position_ms;
                 let moved = *moved;
                 self.cut(index, moved.position_ms, moved.end_ms(), Some(moved.id));
+                self.sort(index);
+            }
+            EditCommand::TrimClip {
+                track,
+                clip,
+                edge,
+                at_ms,
+            } => {
+                let Some(index) = self.track_index(*track) else {
+                    return;
+                };
+                let file_length = self.tracks[index].length_ms;
+                let Some(c) = self.tracks[index].clips.iter_mut().find(|c| c.id == *clip) else {
+                    return;
+                };
+                match edge {
+                    Edge::Start => {
+                        // The earliest start shows the file from its beginning.
+                        let earliest = c.position_ms.saturating_sub(c.source_start_ms);
+                        let at = (*at_ms).clamp(earliest, c.end_ms() - MIN_CLIP_MS.min(c.len()));
+                        c.source_start_ms = c.source_start_ms + at - c.position_ms;
+                        c.position_ms = at;
+                    }
+                    Edge::End => {
+                        let latest = c.position_ms + (file_length - c.source_start_ms);
+                        let at = (*at_ms).clamp(c.position_ms + MIN_CLIP_MS.min(c.len()), latest);
+                        c.source_end_ms = c.source_start_ms + (at - c.position_ms);
+                    }
+                }
+                let trimmed = *c;
+                self.cut(
+                    index,
+                    trimmed.position_ms,
+                    trimmed.end_ms(),
+                    Some(trimmed.id),
+                );
                 self.sort(index);
             }
             EditCommand::MoveTrack { track, delta_ms } => {
@@ -539,6 +594,70 @@ mod tests {
         });
         assert_eq!(clips(&m, 1)[0].0, 0);
         assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+    }
+
+    fn trim(clip: u32, edge: Edge, at_ms: u64) -> EditCommand {
+        EditCommand::TrimClip {
+            track: 1,
+            clip,
+            edge,
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn trimming_shortens_from_either_edge() {
+        let mut m = model(&[10_000]);
+        let id = m.tracks[0].clips[0].id;
+        m.apply(&trim(id, Edge::Start, 2000));
+        m.apply(&trim(id, Edge::End, 7000));
+        assert_eq!(clips(&m, 0), vec![(2000, 2000, 7000)]);
+    }
+
+    #[test]
+    fn trimming_outwards_brings_back_what_was_cut_but_not_past_the_file() {
+        let mut m = model(&[10_000]);
+        let id = m.tracks[0].clips[0].id;
+        m.apply(&trim(id, Edge::Start, 3000));
+        m.apply(&trim(id, Edge::End, 6000));
+        m.apply(&trim(id, Edge::Start, 0));
+        m.apply(&trim(id, Edge::End, 99_000));
+        assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+    }
+
+    #[test]
+    fn a_moved_clip_cannot_be_trimmed_before_its_file_starts() {
+        let mut m = model(&[10_000]);
+        let id = m.tracks[0].clips[0].id;
+        m.apply(&EditCommand::MoveClip {
+            track: 1,
+            clip: id,
+            position_ms: 5000,
+        });
+        m.apply(&trim(id, Edge::Start, 1000));
+        assert_eq!(clips(&m, 0), vec![(5000, 0, 10_000)]);
+    }
+
+    #[test]
+    fn a_clip_never_trims_to_nothing() {
+        let mut m = model(&[10_000]);
+        let id = m.tracks[0].clips[0].id;
+        m.apply(&trim(id, Edge::End, 0));
+        assert_eq!(m.tracks[0].clips[0].len(), MIN_CLIP_MS);
+    }
+
+    #[test]
+    fn trimming_over_a_neighbour_covers_it() {
+        let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 5000,
+            track: None,
+        });
+        m.apply(&remove(4000, 5000, false));
+        let first = m.tracks[0].clips[0].id;
+        // The first clip (0..4 s) grows back to 6 s and covers 5..6 s of the second.
+        m.apply(&trim(first, Edge::End, 6000));
+        assert_eq!(clips(&m, 0), vec![(0, 0, 6000), (6000, 6000, 10_000)]);
     }
 
     #[test]
