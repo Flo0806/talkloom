@@ -9,13 +9,16 @@ import type { Clip, EditCommand, EditSnapshot, EditTrack, Playhead, Span } from 
 
 export type ClipRef = { track: number; clip: number };
 
+/** A marked stretch of time on some tracks; no tracks means all of them. */
+export type Selection = Span & { tracks: number[] };
+
 export const editor = reactive({
   edit: null as EditSnapshot | null,
   playing: false,
   /** Timeline time of the playhead. */
   positionMs: 0,
   /** A stretch of the timeline across all tracks. */
-  selection: null as Span | null,
+  selection: null as Selection | null,
   /** One chosen clip; only one of `selection` and `clip` is set. */
   clip: null as ClipRef | null,
   /** Pixels per second; `null` fits the whole edit into the view. */
@@ -73,7 +76,7 @@ export function seek(ms: number) {
   if (editor.playing) void play(editor.positionMs);
 }
 
-export function selectRange(span: Span | null) {
+export function selectRange(span: Selection | null) {
   editor.selection = span;
   if (span) editor.clip = null;
 }
@@ -94,7 +97,7 @@ export async function removeSelection(closeGap: boolean) {
     startMs: Math.round(s.startMs),
     endMs: Math.round(s.endMs),
     closeGap,
-    tracks: [],
+    tracks: s.tracks,
   });
 }
 

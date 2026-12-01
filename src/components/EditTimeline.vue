@@ -191,7 +191,11 @@ function move(event: PointerEvent) {
   const ms = msAt(event.clientX);
   if (gesture.kind === "range") {
     const at = Math.min(ms, length.value);
-    selectRange({ startMs: Math.min(gesture.fromMs, at), endMs: Math.max(gesture.fromMs, at) });
+    selectRange({
+      startMs: Math.min(gesture.fromMs, at),
+      endMs: Math.max(gesture.fromMs, at),
+      tracks: [],
+    });
     return;
   }
   const { track, clip, whole } = gesture;

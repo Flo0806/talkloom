@@ -3,12 +3,12 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { computed, ref } from "vue";
 import {
   cancelJob,
+  deleteClip,
   editor,
   exportEdit,
   length,
   matchLoudness,
   redo,
-  deleteClip,
   removeSelection,
   split,
   togglePlay,
@@ -21,6 +21,7 @@ import { describeEditError } from "../messages";
 const edit = computed(() => editor.edit);
 const selection = computed(() => editor.selection);
 const job = computed(() => edit.value?.job ?? null);
+const hasTracks = computed(() => (edit.value?.tracks.length ?? 0) > 0);
 
 const format = ref<"flac" | "wav">("flac");
 const perTrack = ref(false);
@@ -36,89 +37,98 @@ async function chooseAndExport() {
   if (path) await exportEdit(path, perTrack.value);
 }
 
-const jobLine = computed(() => {
-  const percent = Math.round((edit.value?.jobFraction ?? 0) * 100);
-  return job.value === "loudness"
-    ? `Lautstärken werden gemessen · ${percent} %`
-    : `Wird exportiert · ${percent} %`;
+const jobLine = computed(() =>
+  job.value === "loudness" ? "Lautstärken werden gemessen" : "Wird exportiert",
+);
+const percent = computed(() => Math.round((edit.value?.jobFraction ?? 0) * 100));
+
+/** "über alle Spuren" or "über 2 Spuren" for the marked stretch. */
+const selectionTracks = computed(() => {
+  const all = edit.value?.tracks.length ?? 0;
+  const count = selection.value?.tracks?.length || all;
+  return count === all ? "alle Spuren" : count === 1 ? "1 Spur" : `${count} Spuren`;
 });
 </script>
 
 <template>
   <footer class="bar glass">
-    <button
-      class="play"
-      :title="editor.playing ? 'Pause (Leertaste)' : 'Abspielen (Leertaste)'"
-      @click="togglePlay"
-    >
-      <svg v-if="editor.playing" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-        <rect x="5" y="4" width="3.5" height="12" rx="1" />
-        <rect x="11.5" y="4" width="3.5" height="12" rx="1" />
-      </svg>
-      <svg v-else viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-        <path
-          d="M6 4.2v11.6c0 .7.8 1.1 1.4.7l8.7-5.8a.8.8 0 0 0 0-1.4L7.4 3.5C6.8 3.1 6 3.5 6 4.2Z"
-        />
-      </svg>
-    </button>
-    <div class="time">
-      <strong>{{ formatDuration(editor.positionMs) }}</strong>
-      <span>/ {{ formatDuration(length) }}</span>
+    <div class="transport">
+      <button
+        class="play"
+        :aria-label="editor.playing ? 'Pause' : 'Abspielen'"
+        :title="editor.playing ? 'Pause (Leertaste)' : 'Abspielen (Leertaste)'"
+        @click="togglePlay"
+      >
+        <svg v-if="editor.playing" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+          <rect x="5" y="4" width="3.5" height="12" rx="1" />
+          <rect x="11.5" y="4" width="3.5" height="12" rx="1" />
+        </svg>
+        <svg v-else viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+          <path
+            d="M6 4.2v11.6c0 .7.8 1.1 1.4.7l8.7-5.8a.8.8 0 0 0 0-1.4L7.4 3.5C6.8 3.1 6 3.5 6 4.2Z"
+          />
+        </svg>
+      </button>
+      <div class="lcd" aria-live="off">
+        <span class="now">{{ formatDuration(editor.positionMs) }}</span>
+        <span class="total">von {{ formatDuration(length) }}</span>
+      </div>
     </div>
 
-    <div class="middle">
-      <template v-if="job">
-        <div class="job">
-          <span>{{ jobLine }}</span>
-          <div class="track">
-            <div class="fill" :style="{ width: `${(edit?.jobFraction ?? 0) * 100}%` }" />
+    <div class="context">
+      <Transition name="swap" mode="out-in">
+        <div v-if="job" key="job" class="group">
+          <div class="job">
+            <span>{{ jobLine }} · {{ percent }} %</span>
+            <div class="track"><div class="fill" :style="{ width: `${percent}%` }" /></div>
           </div>
+          <button class="secondary" @click="cancelJob">Abbrechen</button>
         </div>
-        <button class="secondary" @click="cancelJob">Abbrechen</button>
-      </template>
-      <template v-else-if="selection">
-        <span class="info">
-          Auswahl {{ formatDuration(selection.startMs) }} – {{ formatDuration(selection.endMs) }}
+        <div v-else-if="selection" key="selection" class="group">
+          <span class="label">
+            {{ formatDuration(selection.startMs) }} – {{ formatDuration(selection.endMs) }}
+            <small>{{ selectionTracks }}</small>
+          </span>
+          <button
+            class="secondary"
+            title="Die Stelle bleibt als Stille stehen (Umschalt+Entf)"
+            @click="removeSelection(false)"
+          >
+            Durch Stille ersetzen
+          </button>
+          <button
+            class="primary destructive"
+            title="Alles Folgende rückt nach (Entf)"
+            @click="removeSelection(true)"
+          >
+            Entfernen
+          </button>
+        </div>
+        <div v-else-if="editor.clip" key="clip" class="group">
+          <button class="secondary" title="Am Abspielkopf trennen (S)" @click="split">
+            Trennen
+          </button>
+          <button
+            class="secondary destructive-text"
+            title="Die Lücke bleibt (Entf)"
+            @click="deleteClip"
+          >
+            Löschen
+          </button>
+        </div>
+        <span v-else-if="edit?.error" key="error" class="message error">
+          {{ describeEditError(edit.error) }}
         </span>
-        <button
-          class="secondary"
-          title="Löschen, die Stelle bleibt als Stille stehen (Umschalt+Entf)"
-          @click="removeSelection(false)"
-        >
-          Nur löschen
-        </button>
-        <button
-          class="primary danger"
-          title="Entfernen und alles Folgende nachrücken lassen (Entf)"
-          @click="removeSelection(true)"
-        >
-          Entfernen
-        </button>
-      </template>
-      <template v-else-if="editor.clip">
-        <span class="info">Clip ausgewählt · ziehen zum Verschieben</span>
-        <button class="secondary" title="Clip löschen, die Lücke bleibt (Entf)" @click="deleteClip">
-          Löschen
-        </button>
-      </template>
-      <span v-else-if="edit?.error" class="error">{{ describeEditError(edit.error) }}</span>
-      <span v-else-if="edit?.exported.length" class="done">
-        Gespeichert: {{ fileName(edit.exported[0]!) }}
-        <button class="link" @click="reveal(edit.exported[0]!)">Im Ordner zeigen</button>
-      </span>
-      <span v-else class="hint">
-        Im Zeitlineal ziehen markiert · Clips ziehen verschiebt, mit ⇧ die ganze Spur
-      </span>
+        <span v-else-if="edit?.exported.length" key="done" class="message done">
+          Gespeichert: {{ fileName(edit.exported[0]!) }}
+          <button class="link" @click="reveal(edit.exported[0]!)">Im Ordner zeigen</button>
+        </span>
+      </Transition>
     </div>
 
     <div class="tools">
-      <button
-        class="icon"
-        :disabled="!edit?.tracks.length"
-        title="Am Abspielkopf trennen (S)"
-        @click="split"
-      >
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+      <button class="tool" :disabled="!hasTracks" title="Am Abspielkopf trennen (S)" @click="split">
+        <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
           <circle cx="6" cy="14.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
           <circle cx="14" cy="14.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
           <path
@@ -128,56 +138,63 @@ const jobLine = computed(() => {
             stroke-linecap="round"
           />
         </svg>
+        <span>Trennen</span>
       </button>
-      <button class="icon" :disabled="!edit?.canUndo" title="Rückgängig (Strg+Z)" @click="undo">
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-          <path
-            d="M7.5 5 4 8.5 7.5 12M4.5 8.5h7a4.5 4.5 0 0 1 0 9H9"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+      <div class="pair" role="group" aria-label="Rückgängig und Wiederholen">
+        <button class="tool" :disabled="!edit?.canUndo" title="Rückgängig (Strg+Z)" @click="undo">
+          <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+            <path
+              d="M7.5 5 4 8.5 7.5 12M4.5 8.5h7a4.5 4.5 0 0 1 0 9H9"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+        <button
+          class="tool"
+          :disabled="!edit?.canRedo"
+          title="Wiederholen (Strg+Umschalt+Z)"
+          @click="redo"
+        >
+          <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+            <path
+              d="M12.5 5 16 8.5 12.5 12M15.5 8.5h-7a4.5 4.5 0 0 0 0 9H11"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      </div>
       <button
-        class="icon"
-        :disabled="!edit?.canRedo"
-        title="Wiederholen (Strg+Umschalt+Z)"
-        @click="redo"
-      >
-        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
-          <path
-            d="M12.5 5 16 8.5 12.5 12M15.5 8.5h-7a4.5 4.5 0 0 0 0 9H11"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-      <button
-        class="secondary"
-        :disabled="!!job || !edit?.tracks.length"
+        class="tool"
+        :disabled="!!job || !hasTracks"
         title="Alle Spuren auf dieselbe Lautheit bringen"
         @click="matchLoudness"
       >
-        Lautstärke angleichen
+        <svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+          <path
+            d="M4 13V7M8 15V5M12 12V8M16 14V6"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+          />
+        </svg>
+        <span>Angleichen</span>
       </button>
       <div class="export">
-        <button
-          class="primary"
-          :disabled="!!job || !edit?.tracks.length"
-          @click="exportOpen = !exportOpen"
-        >
+        <button class="primary" :disabled="!!job || !hasTracks" @click="exportOpen = !exportOpen">
           Exportieren…
         </button>
         <Transition name="pop">
           <div v-if="exportOpen" class="sheet glass">
             <strong>Exportieren</strong>
-            <div class="formats" role="radiogroup">
+            <div class="formats" role="radiogroup" aria-label="Format">
               <button :class="{ on: format === 'flac' }" @click="format = 'flac'">FLAC</button>
               <button :class="{ on: format === 'wav' }" @click="format = 'wav'">WAV</button>
             </div>
@@ -196,16 +213,24 @@ const jobLine = computed(() => {
 <style scoped>
 .bar {
   flex: none;
-  display: flex;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-xl);
 }
 
+.transport {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
 .play {
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   flex: none;
   display: grid;
   place-items: center;
@@ -225,40 +250,65 @@ const jobLine = computed(() => {
   transform: scale(0.95);
 }
 
-.time {
+/* A quiet time display, like the LCD in Logic. */
+.lcd {
+  min-width: 104px;
   display: flex;
-  align-items: baseline;
-  gap: 4px;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 5px 12px;
+  border-radius: var(--radius-md);
+  background: var(--meter-track);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  line-height: 1.2;
 }
 
-.time strong {
-  font-size: 18px;
+.now {
+  font-size: 17px;
   font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
-.time span {
+.total {
+  font-size: 11px;
   color: var(--text-3);
 }
 
-.middle {
-  flex: 1;
+.context {
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.group {
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
-.info,
-.hint {
-  color: var(--text-2);
+.label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-right: var(--space-2);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
   white-space: nowrap;
+  line-height: 1.2;
 }
 
-.hint {
+.label small {
+  font-size: 11px;
+  font-weight: 500;
   color: var(--text-3);
+}
+
+.message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .error {
@@ -276,18 +326,22 @@ const jobLine = computed(() => {
   margin-left: var(--space-2);
 }
 
-.danger {
+.destructive {
   background: var(--record);
   box-shadow: 0 4px 14px -6px var(--record);
 }
 
+.destructive-text {
+  color: var(--record);
+}
+
 .job {
-  flex: 1;
-  max-width: 320px;
+  width: 240px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   color: var(--text-2);
+  font-size: 13px;
 }
 
 .track {
@@ -306,30 +360,55 @@ const jobLine = computed(() => {
 .tools {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
 }
 
-.icon {
-  width: 34px;
+.tool {
   height: 34px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
   color: var(--text-2);
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    background 160ms ease,
+    color 160ms ease;
 }
 
-.icon:hover:not(:disabled) {
+.tool:hover:not(:disabled) {
   color: var(--text);
   background: var(--hover);
 }
 
-.icon:disabled {
+.tool:disabled {
   opacity: 0.35;
   cursor: default;
 }
 
+.pair {
+  display: flex;
+  margin: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--meter-track);
+}
+
+.pair .tool {
+  padding: 0 9px;
+}
+
 .export {
   position: relative;
+  margin-left: var(--space-2);
+}
+
+/* Narrow windows keep the icons; the names stay in the tooltips. */
+@container (max-width: 820px) {
+  .tool span {
+    display: none;
+  }
 }
 
 .sheet {
@@ -372,6 +451,19 @@ const jobLine = computed(() => {
   align-items: center;
   gap: var(--space-2);
   color: var(--text-2);
+}
+
+.swap-enter-active,
+.swap-leave-active {
+  transition:
+    opacity 160ms ease,
+    transform 160ms var(--ease);
+}
+
+.swap-enter-from,
+.swap-leave-to {
+  opacity: 0;
+  transform: translateY(3px);
 }
 
 .pop-enter-active,
