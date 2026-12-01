@@ -99,9 +99,10 @@ fn edit_get(editor: EditorState<'_>) -> Option<EditSnapshot> {
     editor.snapshot()
 }
 
+/// Returns the asked-for files of the edit that are still missing.
 #[tauri::command]
-fn edit_add(paths: Vec<PathBuf>, editor: EditorState<'_>) {
-    editor.add(paths);
+fn edit_add(paths: Vec<PathBuf>, editor: EditorState<'_>) -> Vec<PathBuf> {
+    editor.add(paths)
 }
 
 /// Raw bytes, one per 10 ms: far smaller and faster than JSON for hours of audio.

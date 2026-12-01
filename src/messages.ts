@@ -48,15 +48,19 @@ export function describeModelError(error: ModelError): string {
   }
 }
 
-export function describeEditError(error: EditError): string {
+export function describeEditError(error: EditError, file: string | null = null): string {
   switch (error) {
     case "unreadable":
-      return "Eine Datei lässt sich nicht lesen. Ist es eine Audiodatei?";
+      return file
+        ? `„${file}“ lässt sich nicht lesen. Ist es eine Audiodatei, und liegt sie noch dort?`
+        : "Eine Datei lässt sich nicht lesen. Liegen alle Spuren noch an ihrem Platz?";
     case "noOutput":
-      return "Talkloom findet keine Lautsprecher oder Kopfhörer.";
+      return "Talkloom findet keine Lautsprecher oder Kopfhörer. Schließ welche an und spiel noch einmal ab.";
     case "playback":
       return "Die Wiedergabe ließ sich nicht starten. Spielt gerade ein anderes Programm exklusiv Ton ab?";
     case "write":
-      return "Die Datei konnte nicht gespeichert werden. Ist genug Platz auf der Festplatte?";
+      return "Die Datei konnte nicht gespeichert werden. Ist genug Platz frei? Sonst wähl beim Exportieren einen anderen Ordner.";
+    case "cancelled":
+      return "Export abgebrochen. Es wurde nichts gespeichert.";
   }
 }

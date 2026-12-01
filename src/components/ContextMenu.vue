@@ -141,6 +141,7 @@ button:hover:not(:disabled) kbd {
 
 .menu-leave-active {
   transition: opacity 80ms ease;
+  pointer-events: none;
 }
 
 .menu-enter-from {

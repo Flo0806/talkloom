@@ -5,39 +5,55 @@ import {
   clipLength,
   command,
   editor,
+  findAgain,
   length,
   peaks,
   removeSelection,
   seek,
+  selectAll,
   selectClip,
   selectRange,
 } from "../edit";
+import { notify } from "../engine";
 import { openContextMenu, type ContextItem } from "../contextMenu";
-import { formatDuration } from "../format";
+import { fileName } from "../format";
+import {
+  drawLanes,
+  drawRuler,
+  HEADER,
+  INSET,
+  LANE,
+  prepare,
+  readPalette,
+  RULER,
+  type Palette,
+  type View,
+} from "../timeline";
 import type { Clip, EditCommand, EditTrack } from "../types/protocol";
 import EditTrackHead from "./EditTrackHead.vue";
 import StatusRing from "./StatusRing.vue";
 
-const RULER = 30;
-const LANE = 76;
-const INSET = 5;
-/** The strip at the top of a clip that moves it, like a region's name bar in GarageBand. */
-const HEADER = 18;
 /** How close to a clip's edge the pointer trims instead of selecting. */
 const EDGE_PX = 7;
 const MAX_ZOOM = 400;
 const SNAP_PX = 8;
-const PEAKS_PER_MS = 0.1;
 /** How far past a neighbour's edge a clip stays docked before it starts pushing. */
 const DOCK_PX = 28;
+/** Rows under the tracks: files being read in and files that are gone. */
+const LOADING_ROW = 52;
+const MISSING_ROW = LANE;
 
 const scroller = ref<HTMLElement>();
 const canvas = ref<HTMLCanvasElement>();
+const rulerCanvas = ref<HTMLCanvasElement>();
 const viewWidth = ref(800);
+const viewHeight = ref(300);
 const scrollLeft = ref(0);
+const scrollTop = ref(0);
 
 const tracks = computed(() => editor.edit?.tracks ?? []);
 const loading = computed(() => editor.edit?.loading ?? []);
+const missing = computed(() => editor.edit?.missing ?? []);
 const fitZoom = computed(() =>
   length.value ? (viewWidth.value - 40) / (length.value / 1000) : 50,
 );
@@ -45,7 +61,13 @@ const zoom = computed(() => Math.min(MAX_ZOOM, Math.max(fitZoom.value, editor.zo
 const pxPerMs = computed(() => zoom.value / 1000);
 // Room after the end, so a clip can be moved or stretched past it.
 const totalWidth = computed(() => Math.max(viewWidth.value, length.value * pxPerMs.value + 240));
-const height = computed(() => RULER + LANE * tracks.value.length);
+const lanesHeight = computed(
+  () =>
+    LANE * tracks.value.length +
+    LOADING_ROW * loading.value.length +
+    MISSING_ROW * missing.value.length,
+);
+const height = computed(() => Math.max(viewHeight.value, lanesHeight.value));
 
 /** The command a running drag would send, and the tracks as they would look after it. */
 const pending = shallowRef<EditCommand | null>(null);
@@ -60,18 +82,7 @@ const msAt = (clientX: number) => {
   return Math.max(0, (clientX - box.left + scrollLeft.value) / pxPerMs.value);
 };
 
-/** Theme colours, read once and again when the theme changes: reading styles is slow. */
-const palette = { accent: "", quiet: "", line: "", text: "" };
-function readPalette() {
-  const style = getComputedStyle(document.documentElement);
-  const read = (name: string) => style.getPropertyValue(name).trim();
-  Object.assign(palette, {
-    accent: read("--accent"),
-    quiet: read("--text-3"),
-    line: read("--meter-track"),
-    text: read("--text"),
-  });
-}
+let palette: Palette = { accent: "", quiet: "", line: "", text: "" };
 
 // The preview is computed by the same Rust code as the drop, so both always agree. Only the
 // newest request matters; one runs at a time.
@@ -101,109 +112,21 @@ watch(
   },
 );
 
-/** Ruler steps that keep labels at least 90 px apart. */
-const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
-
 function draw() {
-  const c = canvas.value;
-  if (!c) return;
-  const ratio = window.devicePixelRatio || 1;
-  const width = viewWidth.value;
-  // Resizing a canvas reallocates it; only when the size really changed.
-  if (c.width !== Math.round(width * ratio) || c.height !== Math.round(height.value * ratio)) {
-    c.width = Math.round(width * ratio);
-    c.height = Math.round(height.value * ratio);
-    c.style.width = `${width}px`;
-    c.style.height = `${height.value}px`;
+  const view: View = {
+    width: viewWidth.value,
+    height: viewHeight.value,
+    left: scrollLeft.value,
+    top: scrollTop.value,
+    zoom: zoom.value,
+  };
+  if (rulerCanvas.value) {
+    drawRuler(prepare(rulerCanvas.value, view.width, RULER), view, palette);
   }
-  const g = c.getContext("2d")!;
-  g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  g.clearRect(0, 0, width, height.value);
-  const left = scrollLeft.value;
-
-  // Ruler.
-  const step = STEPS.find((s) => s * zoom.value >= 90) ?? 3600;
-  g.fillStyle = palette.quiet;
-  g.font = "11px Inter Variable, system-ui, sans-serif";
-  const first = Math.floor(left / pxPerMs.value / 1000 / step) * step;
-  for (let s = first; ; s += step) {
-    const x = toX(s * 1000) - left;
-    if (x > width) break;
-    g.fillRect(Math.round(x), RULER - 8, 1, 8);
-    g.fillText(formatDuration(s * 1000), x + 4, RULER - 12);
+  if (canvas.value) {
+    const g = prepare(canvas.value, view.width, view.height);
+    drawLanes(g, view, palette, drawn.value, peaks, editor.clip);
   }
-
-  const { accent, quiet } = palette;
-  const chosen = editor.clip;
-  // The waveform level where one pixel covers one or two values.
-  const valuesPerPx = PEAKS_PER_MS / pxPerMs.value;
-  const level = Math.max(0, Math.floor(Math.log2(Math.max(1, valuesPerPx))));
-  const scale = 2 ** level;
-  drawn.value.forEach((track, lane) => {
-    const top = RULER + lane * LANE;
-    g.fillStyle = palette.line;
-    g.fillRect(0, top + LANE - 1, width, 1);
-    const all = peaks.get(track.id);
-    const values = all?.[Math.min(level, all.length - 1)];
-    const step = all ? 2 ** Math.min(level, all.length - 1) : scale;
-    const color = track.audible ? accent : quiet;
-    for (const clip of track.clips) {
-      const x0 = toX(clip.positionMs) - left;
-      const x1 = x0 + toX(clipLength(clip));
-      if (x1 < 0 || x0 > width) continue;
-      const y = top + INSET;
-      const h = LANE - INSET * 2;
-      const w = Math.max(2, x1 - x0 - 1);
-      const isChosen = chosen?.track === track.id && chosen.clip === clip.id;
-
-      // Body, header strip with the name, waveform.
-      g.save();
-      g.beginPath();
-      g.roundRect(x0 + 0.5, y, w, h, Math.min(8, w / 2));
-      g.clip();
-      g.fillStyle = color;
-      g.globalAlpha = isChosen ? 0.2 : 0.1;
-      g.fillRect(x0, y, w + 1, h);
-      g.globalAlpha = isChosen ? 0.55 : 0.32;
-      g.fillRect(x0, y, w + 1, HEADER);
-      g.globalAlpha = 1;
-      if (w > 40) {
-        g.fillStyle = palette.text;
-        g.font = "600 11px Inter Variable, system-ui, sans-serif";
-        g.fillText(track.name, Math.max(x0, 0) + 8, y + 13, w - 14);
-      }
-      if (values) {
-        const middle = y + HEADER + (h - HEADER) / 2;
-        const half = (h - HEADER) / 2 - 3;
-        const from = Math.max(0, Math.floor(x0));
-        const to = Math.min(width, Math.ceil(x1));
-        // One path for all bars: far cheaper than a fill per pixel.
-        g.beginPath();
-        for (let x = from; x < to; x++) {
-          const inClip = (x - x0) / pxPerMs.value;
-          const a = Math.floor(((clip.sourceStartMs + inClip) * PEAKS_PER_MS) / step);
-          const b = Math.max(
-            a + 1,
-            Math.ceil(((clip.sourceStartMs + inClip + 1 / pxPerMs.value) * PEAKS_PER_MS) / step),
-          );
-          let peak = 0;
-          for (let i = a; i < b && i < values.length; i++) peak = Math.max(peak, values[i]!);
-          const bar = Math.max(1, (peak / 255) * half);
-          g.rect(x, middle - bar, 1, bar * 2);
-        }
-        g.fillStyle = color;
-        g.fill();
-      }
-      g.restore();
-      if (isChosen) {
-        g.strokeStyle = color;
-        g.lineWidth = 2;
-        g.beginPath();
-        g.roundRect(x0 + 0.5, y, w, h, Math.min(8, w / 2));
-        g.stroke();
-      }
-    }
-  });
 }
 
 /** Snaps a time to the playhead, zero or a clip edge nearby, leaving out the clip(s) in hand. */
@@ -244,9 +167,10 @@ type Zone =
 
 function zoneAt(event: MouseEvent): Zone {
   const box = scroller.value!.getBoundingClientRect();
-  const y = event.clientY - box.top;
-  if (y < RULER) return { kind: "ruler" };
-  const lane = Math.min(tracks.value.length - 1, Math.floor((y - RULER) / LANE));
+  // Above the lanes is the ruler; below the last track counts as its lane.
+  const y = event.clientY - box.top + scrollTop.value;
+  if (event.clientY < box.top) return { kind: "ruler" };
+  const lane = Math.min(tracks.value.length - 1, Math.floor(y / LANE));
   const track = tracks.value[lane];
   if (!track) return { kind: "ruler" };
   const ms = msAt(event.clientX);
@@ -257,7 +181,7 @@ function zoneAt(event: MouseEvent): Zone {
     if (Math.abs(ms - clip.positionMs) <= edge)
       return { kind: "edge", lane, track, clip, edge: "start" };
     if (Math.abs(ms - end) <= edge) return { kind: "edge", lane, track, clip, edge: "end" };
-    const inLane = y - RULER - lane * LANE;
+    const inLane = y - lane * LANE;
     return { kind: inLane < INSET + HEADER ? "header" : "body", lane, track, clip };
   }
   return { kind: "empty", lane };
@@ -288,7 +212,7 @@ function down(event: PointerEvent) {
   if (event.button !== 0) return;
   // No text selection and no native drag and drop: the timeline handles every drag itself.
   event.preventDefault();
-  (event.target as HTMLElement).setPointerCapture(event.pointerId);
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   const zone = zoneAt(event);
   const ms = msAt(event.clientX);
   const x = event.clientX;
@@ -387,6 +311,16 @@ function dockEdge(track: EditTrack, clip: Clip, edge: "start" | "end", at: numbe
   const prev = track.clips[index - 1];
   const prevEnd = prev ? prev.positionMs + clipLength(prev) : null;
   return prevEnd !== null && at < prevEnd && prevEnd - at < dock ? prevEnd : at;
+}
+
+/** Escape during a drag puts everything back where it was. */
+function cancelGesture() {
+  if (!gesture) return false;
+  gesture = null;
+  pending.value = null;
+  dragging.value = false;
+  preview.value = null;
+  return true;
 }
 
 function up(event: PointerEvent) {
@@ -489,12 +423,19 @@ function contextMenuAt(event: MouseEvent) {
         disabled: !tracks.value.length,
         action: () => void command({ type: "split", atMs: Math.round(ms), track: null }),
       },
+      { separator: true },
+      {
+        label: "Alles auswählen",
+        shortcut: "Strg A",
+        disabled: !length.value,
+        action: selectAll,
+      },
     ];
   }
   openContextMenu(event, items);
 }
 
-/** Where the marked stretch is drawn: only on its tracks. */
+/** Where the marked stretch is drawn: only on its tracks (and on the ruler for all of them). */
 const selectionBands = computed(() => {
   const s = editor.selection;
   if (!s) return [];
@@ -502,27 +443,87 @@ const selectionBands = computed(() => {
   return tracks.value
     .map((t, lane) => ({ t, lane }))
     .filter(({ t }) => all || s.tracks.includes(t.id))
-    .map(({ lane }) => ({
-      lane,
-      top: all && lane === 0 ? 0 : RULER + lane * LANE,
-      height: all && lane === 0 ? RULER + LANE : LANE,
-    }));
+    .map(({ lane }) => ({ lane, top: lane * LANE, height: LANE }));
 });
+
+/** Sets the zoom and keeps the time `anchorMs` at `anchorX` pixels from the left of the view. */
+function setZoom(next: number, anchorMs: number, anchorX: number) {
+  const z = Math.min(MAX_ZOOM, Math.max(fitZoom.value, next));
+  editor.zoom = z <= fitZoom.value ? null : z;
+  requestAnimationFrame(() => {
+    scroller.value!.scrollLeft = (anchorMs * z) / 1000 - anchorX;
+  });
+}
+
+/** Zooms around the playhead when it is in view, else around the middle. */
+function zoomBy(factor: number) {
+  const x = toX(editor.positionMs) - scrollLeft.value;
+  const inView = x >= 0 && x <= viewWidth.value;
+  const anchorX = inView ? x : viewWidth.value / 2;
+  const anchorMs = inView ? editor.positionMs : (scrollLeft.value + anchorX) / pxPerMs.value;
+  setZoom(zoom.value * factor, anchorMs, anchorX);
+}
+
+function showAll() {
+  editor.zoom = null;
+  requestAnimationFrame(() => (scroller.value!.scrollLeft = 0));
+}
+
+/** The marked stretch, else the chosen clip. */
+const chosenSpan = computed(() => {
+  if (editor.selection) return editor.selection;
+  const c = editor.clip;
+  const clip = c && tracks.value.find((t) => t.id === c.track)?.clips.find((k) => k.id === c.clip);
+  return clip ? { startMs: clip.positionMs, endMs: clip.positionMs + clipLength(clip) } : null;
+});
+
+function showChosen() {
+  const span = chosenSpan.value;
+  if (!span) return;
+  const margin = 40;
+  const seconds = Math.max(0.05, (span.endMs - span.startMs) / 1000);
+  setZoom((viewWidth.value - 2 * margin) / seconds, span.startMs, margin);
+}
 
 /** Ctrl/Cmd + wheel zooms around the pointer; the wheel alone scrolls. */
 function wheel(event: WheelEvent) {
   if (!(event.ctrlKey || event.metaKey)) return;
   event.preventDefault();
-  const at = msAt(event.clientX);
-  const next = Math.min(
-    MAX_ZOOM,
-    Math.max(fitZoom.value, zoom.value * Math.exp(-event.deltaY * 0.002)),
+  const box = scroller.value!.getBoundingClientRect();
+  setZoom(
+    zoom.value * Math.exp(-event.deltaY * 0.002),
+    msAt(event.clientX),
+    event.clientX - box.left,
   );
-  editor.zoom = next;
-  requestAnimationFrame(() => {
-    const box = scroller.value!.getBoundingClientRect();
-    scroller.value!.scrollLeft = at * (next / 1000) - (event.clientX - box.left);
-  });
+}
+
+/** The wheel over the track heads scrolls the lanes, so both stay in line. */
+function wheelHeads(event: WheelEvent) {
+  if (event.ctrlKey || event.metaKey) return;
+  scroller.value!.scrollTop += event.deltaY;
+}
+
+function key(event: KeyboardEvent) {
+  if ((event.target as HTMLElement).closest("input, textarea, select")) return;
+  const mod = event.ctrlKey || event.metaKey;
+  if (event.key === "Escape" && cancelGesture()) {
+    event.stopImmediatePropagation();
+  } else if (mod && (event.key === "+" || event.key === "=")) {
+    event.preventDefault();
+    zoomBy(1.5);
+  } else if (mod && event.key === "-") {
+    event.preventDefault();
+    zoomBy(1 / 1.5);
+  } else if (mod && event.key === "0") {
+    event.preventDefault();
+    showAll();
+  }
+}
+
+async function checkAgain(path: string) {
+  if (!(await findAgain(path))) {
+    notify("info", `„${fileName(path)}“ ist noch nicht wieder an seinem Platz.`);
+  }
 }
 
 // Rust reports the position 30 times a second; in between the playhead keeps moving with the
@@ -570,26 +571,48 @@ function redraw() {
 }
 // Every change arrives as a new object, so a shallow watch sees it without walking all clips.
 watch(
-  [() => editor.edit, () => editor.clip, preview, zoom, () => peaks.size, viewWidth, scrollLeft],
+  [
+    () => editor.edit,
+    () => editor.clip,
+    preview,
+    zoom,
+    () => peaks.size,
+    viewWidth,
+    viewHeight,
+    scrollLeft,
+    scrollTop,
+  ],
   redraw,
 );
 
 function themeChanged() {
-  readPalette();
+  palette = readPalette();
   redraw();
+}
+
+function scrolled(event: Event) {
+  const el = event.target as HTMLElement;
+  scrollLeft.value = el.scrollLeft;
+  scrollTop.value = el.scrollTop;
 }
 
 let observer: ResizeObserver | undefined;
 const themes = window.matchMedia("(prefers-color-scheme: dark)");
 onMounted(() => {
-  observer = new ResizeObserver(([entry]) => (viewWidth.value = entry!.contentRect.width));
+  // The client size leaves out the scroll bars, which is what the canvas may cover.
+  observer = new ResizeObserver(() => {
+    viewWidth.value = scroller.value!.clientWidth;
+    viewHeight.value = scroller.value!.clientHeight;
+  });
   observer.observe(scroller.value!);
   themes.addEventListener("change", themeChanged);
+  window.addEventListener("keydown", key, true);
   themeChanged();
 });
 onBeforeUnmount(() => {
   observer?.disconnect();
   themes.removeEventListener("change", themeChanged);
+  window.removeEventListener("keydown", key, true);
   cancelAnimationFrame(frame);
   cancelAnimationFrame(glide);
 });
@@ -597,25 +620,111 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="timeline glass">
-    <div class="heads">
-      <div class="ruler-space" :style="{ height: `${RULER}px` }" />
-      <EditTrackHead
-        v-for="track in tracks"
-        :key="track.id"
-        :track="track"
-        :style="{ height: `${LANE}px` }"
-      />
-      <div v-for="path in loading" :key="path" class="loading">
-        <StatusRing status="preparing" />
-        <span>Wird eingelesen…</span>
+    <div class="corner" :style="{ height: `${RULER}px` }">
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button
+          class="zoom-button"
+          aria-label="Verkleinern"
+          title="Verkleinern (Strg −)"
+          :disabled="editor.zoom === null"
+          @click="zoomBy(1 / 1.5)"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <path d="M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button
+          class="zoom-button"
+          aria-label="Vergrößern"
+          title="Vergrößern (Strg +)"
+          :disabled="zoom >= MAX_ZOOM"
+          @click="zoomBy(1.5)"
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <path
+              d="M3 8h10M8 3v10"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+          </svg>
+        </button>
       </div>
+      <button
+        class="zoom-text"
+        title="Die ganze Bearbeitung zeigen (Strg 0)"
+        :disabled="editor.zoom === null"
+        @click="showAll"
+      >
+        Alles
+      </button>
+      <button
+        class="zoom-text"
+        title="Die Markierung oder den gewählten Clip groß zeigen"
+        :disabled="!chosenSpan"
+        @click="showChosen"
+      >
+        Auswahl
+      </button>
     </div>
+
     <div
-      ref="scroller"
-      class="lanes"
-      @scroll="scrollLeft = ($event.target as HTMLElement).scrollLeft"
+      class="ruler"
+      :style="{ height: `${RULER}px` }"
+      @pointerdown="down"
+      @pointermove="move"
+      @pointerup="up"
+      @contextmenu="contextMenuAt"
+      @dragstart.prevent
       @wheel="wheel"
     >
+      <canvas ref="rulerCanvas" draggable="false" />
+      <div
+        v-if="editor.selection && editor.selection.tracks.length === 0"
+        class="selection"
+        :style="{
+          left: `${toX(editor.selection.startMs) - scrollLeft}px`,
+          width: `${toX(editor.selection.endMs - editor.selection.startMs)}px`,
+          top: 0,
+          height: `${RULER}px`,
+        }"
+      />
+      <div class="knob" :style="{ transform: `translateX(${toX(headMs) - scrollLeft}px)` }" />
+    </div>
+
+    <div class="heads" @wheel="wheelHeads">
+      <div class="heads-list" :style="{ transform: `translateY(${-scrollTop}px)` }">
+        <EditTrackHead
+          v-for="track in tracks"
+          :key="track.id"
+          :track="track"
+          :style="{ height: `${LANE}px` }"
+        />
+        <div
+          v-for="path in loading"
+          :key="path"
+          class="row loading"
+          :style="{ height: `${LOADING_ROW}px` }"
+        >
+          <StatusRing status="preparing" />
+          <span>Wird eingelesen…</span>
+        </div>
+        <div
+          v-for="path in missing"
+          :key="path"
+          class="row missing"
+          :style="{ height: `${MISSING_ROW}px` }"
+        >
+          <div class="missing-top">
+            <strong :title="path">{{ fileName(path) }}</strong>
+            <button class="secondary small" @click="checkAgain(path)">Erneut prüfen</button>
+          </div>
+          <span>Datei fehlt. Deine Schnitte bleiben gespeichert.</span>
+        </div>
+      </div>
+    </div>
+
+    <div ref="scroller" class="lanes" @scroll="scrolled" @wheel="wheel">
       <div
         class="content"
         :style="{
@@ -654,30 +763,145 @@ onBeforeUnmount(() => {
 .timeline {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   border-radius: var(--radius-xl);
   overflow: hidden;
   min-height: 0;
 }
 
+.corner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-2);
+  border-right: 1px solid var(--glass-edge);
+  border-bottom: 1px solid var(--glass-edge);
+}
+
+.zoom {
+  display: flex;
+  border-radius: 7px;
+  background: var(--meter-track);
+}
+
+.zoom-button,
+.zoom-text {
+  height: 22px;
+  border-radius: 7px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.zoom-button {
+  width: 26px;
+  display: grid;
+  place-items: center;
+}
+
+.zoom-text {
+  padding: 0 8px;
+  background: var(--meter-track);
+}
+
+.zoom-button:hover:not(:disabled),
+.zoom-text:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.zoom-button:disabled,
+.zoom-text:disabled {
+  color: var(--text-3);
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ruler {
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid var(--glass-edge);
+  cursor: text;
+  touch-action: none;
+}
+
+.ruler canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.knob {
+  position: absolute;
+  bottom: 0;
+  left: -6px;
+  width: 12px;
+  height: 10px;
+  border-radius: 3px 3px 6px 6px;
+  background: var(--record);
+  will-change: transform;
+  pointer-events: none;
+}
+
 .heads {
   border-right: 1px solid var(--glass-edge);
   overflow: hidden;
+  min-height: 0;
 }
 
-.loading {
-  height: 52px;
+.heads-list {
+  will-change: transform;
+}
+
+.row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-3) 0 var(--space-4);
   color: var(--text-2);
   font-size: 13px;
 }
 
+.missing {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--meter-track);
+}
+
+.missing-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.missing-top strong {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.missing span {
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.small {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
 .lanes {
   position: relative;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto;
+  min-height: 0;
 }
 
 .content {
@@ -687,6 +911,7 @@ onBeforeUnmount(() => {
 
 .wave {
   position: sticky;
+  top: 0;
   left: 0;
   display: block;
   pointer-events: none;
@@ -713,16 +938,5 @@ onBeforeUnmount(() => {
   border-radius: 1px;
   pointer-events: none;
   box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.4);
-}
-
-.playhead::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: -5px;
-  width: 12px;
-  height: 10px;
-  border-radius: 3px 3px 6px 6px;
-  background: var(--record);
 }
 </style>

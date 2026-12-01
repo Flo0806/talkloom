@@ -62,6 +62,12 @@ export async function addFiles(paths: string[]): Promise<number> {
   return paths.length - audio.length;
 }
 
+/** Looks for a missing file at its place again; true when it is back with its cuts. */
+export async function findAgain(path: string): Promise<boolean> {
+  const gone = await invoke<string[]>("edit_add", { paths: [path] });
+  return gone.length === 0;
+}
+
 export async function closeEdit() {
   await invoke("edit_close");
   Object.assign(editor, {
@@ -98,6 +104,11 @@ export function selectRange(span: Selection | null) {
   if (span) editor.clip = null;
 }
 
+/** Marks the whole timeline on all tracks. */
+export function selectAll() {
+  if (length.value > 0) selectRange({ startMs: 0, endMs: length.value, tracks: [] });
+}
+
 export function selectClip(clip: ClipRef | null) {
   editor.clip = clip;
   if (clip) editor.selection = null;
@@ -108,7 +119,8 @@ export async function removeSelection(closeGap: boolean) {
   const s = editor.selection;
   if (!s || s.endMs - s.startMs < 10) return;
   editor.selection = null;
-  editor.positionMs = s.startMs;
+  // While playing, Rust carries on at the same place and reports it.
+  if (!editor.playing) editor.positionMs = s.startMs;
   await command({
     type: "remove",
     startMs: Math.round(s.startMs),

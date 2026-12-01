@@ -105,7 +105,7 @@ export type EditTrack = {
   clips: Clip[];
 };
 
-export type EditError = "unreadable" | "noOutput" | "playback" | "write";
+export type EditError = "unreadable" | "noOutput" | "playback" | "write" | "cancelled";
 
 export type EditSnapshot = {
   folder: string;
@@ -118,6 +118,10 @@ export type EditSnapshot = {
   jobFraction: number;
   exported: string[];
   error: EditError | null;
+  /** The file `error` is about, when it is about one. */
+  errorFile: string | null;
+  /** Files of the edit that are gone; their tracks and cuts wait until they are back. */
+  missing: string[];
 };
 
 export type Playhead = { playing: boolean; positionMs: number };

@@ -34,6 +34,8 @@ struct Session {
     store: PathBuf,
     folder: PathBuf,
     model: EditModel,
+    /// Tracks whose file is gone, kept with their cuts and saved along.
+    missing: Vec<Track>,
     history: History,
     loading: Vec<PathBuf>,
     peaks: HashMap<u32, Arc<Vec<u8>>>,
@@ -41,6 +43,14 @@ struct Session {
     job_fraction: f32,
     exported: Vec<PathBuf>,
     error: Option<EditError>,
+    error_file: Option<PathBuf>,
+}
+
+impl Session {
+    fn fail(&mut self, error: EditError, file: Option<PathBuf>) {
+        self.error = Some(error);
+        self.error_file = file;
+    }
 }
 
 pub struct Editor {
@@ -75,9 +85,9 @@ impl Editor {
     }
 
     /// Adds files; without an open edit, opens the one of the first file's folder with the cuts
-    /// remembered from before.
-    pub fn add(self: &Arc<Self>, paths: Vec<PathBuf>) {
-        let (mut reread, mut fresh) = (Vec::new(), Vec::new());
+    /// remembered from before. Returns the files of the edit among `paths` that are still gone.
+    pub fn add(self: &Arc<Self>, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let (mut reread, mut fresh, mut gone) = (Vec::new(), Vec::new(), Vec::new());
         {
             let mut session = self.session();
             if session.is_none()
@@ -88,9 +98,22 @@ impl Editor {
                 *session = Some(opened);
             }
             let Some(session) = session.as_mut() else {
-                return;
+                return gone;
             };
             for path in paths {
+                // A missing file that is back returns with its cuts.
+                if let Some(at) = session.missing.iter().position(|t| t.path == path) {
+                    if path.exists() {
+                        let track = session.missing.remove(at);
+                        reread.push((track.id, path.clone()));
+                        session.history.include(&track);
+                        session.model.tracks.push(track);
+                        session.model.tracks.sort_by_key(|t| t.id);
+                    } else {
+                        gone.push(path);
+                    }
+                    continue;
+                }
                 let known = session.model.tracks.iter().any(|t| t.path == path)
                     || session.loading.contains(&path);
                 if !known {
@@ -107,6 +130,7 @@ impl Editor {
         for path in fresh {
             self.load(None, path);
         }
+        gone
     }
 
     fn load(self: &Arc<Self>, id: Option<u32>, path: PathBuf) {
@@ -123,7 +147,16 @@ impl Editor {
                     session.peaks.insert(id, Arc::new(found.values));
                 }
                 (Ok(found), None) => {
-                    let id = session.model.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+                    let id = session
+                        .model
+                        .tracks
+                        .iter()
+                        .chain(&session.missing)
+                        .map(|t| t.id)
+                        .max()
+                        .unwrap_or(0)
+                        .max(session.history.highest_track_id())
+                        + 1;
                     session.model.tracks.push(Track {
                         id,
                         name: speaker_name(&path),
@@ -135,14 +168,21 @@ impl Editor {
                         clips: Vec::new(),
                     });
                     session.model.complete();
+                    if let Some(added) = session.model.tracks.last() {
+                        session.history.include(added);
+                    }
                     session.peaks.insert(id, Arc::new(found.values));
                     save(session);
                 }
                 (Err(_), Some(id)) => {
-                    session.model.tracks.retain(|t| t.id != id);
-                    session.error = Some(EditError::Unreadable);
+                    // Kept like a missing file: its cuts must not be lost to an unreadable moment.
+                    if let Some(at) = session.model.tracks.iter().position(|t| t.id == id) {
+                        let track = session.model.tracks.remove(at);
+                        session.missing.push(track);
+                    }
+                    session.fail(EditError::Unreadable, Some(path));
                 }
-                (Err(_), None) => session.error = Some(EditError::Unreadable),
+                (Err(_), None) => session.fail(EditError::Unreadable, Some(path)),
             }
             let snapshot = snapshot(session);
             let _ = this.app.emit(EDIT_EVENT, snapshot);
@@ -198,22 +238,20 @@ impl Editor {
             let Some(session) = session.as_mut() else {
                 return;
             };
-            let clips_before: Vec<_> = session
-                .model
-                .tracks
-                .iter()
-                .map(|t| t.clips.clone())
-                .collect();
+            let before = session.model.clone();
             edit(session);
+            // An undo can bring back a track that was set aside; the edit then holds it.
+            let model = &session.model;
+            session
+                .missing
+                .retain(|m| model.tracks.iter().all(|t| t.id != m.id));
             session.error = None;
+            session.error_file = None;
             save(session);
-            let clips_after: Vec<_> = session
-                .model
-                .tracks
-                .iter()
-                .map(|t| t.clips.clone())
-                .collect();
-            (clips_after != clips_before, session.model.clone())
+            (
+                before.timeline_differs(&session.model),
+                session.model.clone(),
+            )
         };
         let restart_at = {
             let playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,11 +288,12 @@ impl Editor {
             }
             Err(error) => {
                 if let Some(session) = self.session().as_mut() {
-                    session.error = Some(match error {
+                    let error = match error {
                         PlayError::NoOutput => EditError::NoOutput,
                         PlayError::Read => EditError::Unreadable,
                         PlayError::Output(_) => EditError::Playback,
-                    });
+                    };
+                    session.fail(error, None);
                 }
                 self.emit();
             }
@@ -350,11 +389,20 @@ impl Editor {
                 let result = export::export(&model, &target, &this.cancel_job, |f| {
                     this.job_progress((index as f32 + f) / count);
                 });
-                match result {
-                    Ok(()) => written.push(target),
-                    Err(export::ExportError::Cancelled) => return this.end_job(None),
-                    Err(_) => return this.end_job(Some(EditError::Write)),
+                let failed = match result {
+                    Ok(()) => {
+                        written.push(target);
+                        continue;
+                    }
+                    Err(export::ExportError::Cancelled) => EditError::Cancelled,
+                    Err(export::ExportError::Read) => EditError::Unreadable,
+                    Err(export::ExportError::Write) => EditError::Write,
+                };
+                // All or nothing: a stopped export leaves no half set of files behind.
+                for file in &written {
+                    let _ = fs::remove_file(file);
                 }
+                return this.end_job(Some(failed));
             }
             if let Some(session) = this.session().as_mut() {
                 session.exported = written;
@@ -395,6 +443,7 @@ impl Editor {
         if let Some(session) = self.session().as_mut() {
             session.job = None;
             session.error = error;
+            session.error_file = None;
         }
         self.emit();
     }
@@ -416,13 +465,17 @@ fn open_session(folder: &Path) -> Session {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    // A file that is gone cannot be played; it leaves the edit, the others keep their clips.
-    model.tracks.retain(|t| t.path.exists());
+    // A file that is gone cannot be played; its track waits aside with its cuts until it is back.
+    let (present, missing) = std::mem::take(&mut model.tracks)
+        .into_iter()
+        .partition(|t| t.path.exists());
+    model.tracks = present;
     model.complete();
     Session {
         store,
         folder: folder.to_owned(),
         model,
+        missing,
         history: History::default(),
         loading: Vec::new(),
         peaks: HashMap::new(),
@@ -430,6 +483,7 @@ fn open_session(folder: &Path) -> Session {
         job_fraction: 0.0,
         exported: Vec::new(),
         error: None,
+        error_file: None,
     }
 }
 
@@ -437,7 +491,10 @@ fn save(session: &Session) {
     if let Some(dir) = session.store.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if let Ok(bytes) = serde_json::to_vec(&session.model) {
+    let mut stored = session.model.clone();
+    stored.tracks.extend(session.missing.iter().cloned());
+    stored.tracks.sort_by_key(|t| t.id);
+    if let Ok(bytes) = serde_json::to_vec(&stored) {
         let partial = session.store.with_extension("json.part");
         if fs::write(&partial, bytes).is_ok() {
             let _ = fs::rename(partial, &session.store);
@@ -458,6 +515,8 @@ fn snapshot(session: &Session) -> EditSnapshot {
         job_fraction: session.job_fraction,
         exported: session.exported.clone(),
         error: session.error,
+        error_file: session.error_file.clone(),
+        missing: session.missing.iter().map(|t| t.path.clone()).collect(),
     }
 }
 

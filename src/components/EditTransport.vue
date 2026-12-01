@@ -116,8 +116,14 @@ const selectionTracks = computed(() => {
             Löschen
           </button>
         </div>
-        <span v-else-if="edit?.error" key="error" class="message error">
-          {{ describeEditError(edit.error) }}
+        <span
+          v-else-if="edit?.error"
+          key="error"
+          class="message"
+          :class="edit.error === 'cancelled' ? 'quiet' : 'error'"
+          :title="describeEditError(edit.error, edit.errorFile && fileName(edit.errorFile))"
+        >
+          {{ describeEditError(edit.error, edit.errorFile && fileName(edit.errorFile)) }}
         </span>
         <span v-else-if="edit?.exported.length" key="done" class="message done">
           Gespeichert: {{ fileName(edit.exported[0]!) }}
@@ -309,6 +315,21 @@ const selectionTracks = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Problems are whole sentences: two lines, never cut mid-word on one. */
+.message.error,
+.message.quiet {
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.quiet {
+  color: var(--text-2);
 }
 
 .error {

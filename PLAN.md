@@ -59,7 +59,7 @@ packages. Sabotage probes, each on a copy and restored: misformatted line (oxfmt
 because the test compared against the constant, now pinned to 50 ms), `padStart(1)` (vitest),
 changed home heading (Playwright), copy instead of rename on stop (engine E2E): all seven fail.
 
-### [ ] G1 - Round off the editor
+### [x] G1 - Round off the editor
 
 What people expect from a finished editor, without new big features. Apple patterns as in the
 GarageBand and Logic guides and the HIG (see HANDOFF.md); everything clickable, shortcuts in the
@@ -85,6 +85,31 @@ Accept:
 - G5 journeys cover points 1, 2, 4 and 6 (vertical scroll with 10 tracks, the zoom buttons,
   Ctrl+A, the error messages).
 - Nothing here changes how existing gestures behave.
+
+Result:
+- Timeline: own ruler strip on top, lanes scroll both ways, heads follow (also by wheel over the
+  heads). Zoom buttons -/+, "Alles", "Auswahl" in the corner above the heads, plus Ctrl +/-/0;
+  drawing moved to `src/timeline.ts`. Escape during a drag puts the clip back.
+- Limiter (`edit/limiter.rs`): 4x oversampled true-peak detection, 5 ms look-ahead, min-hold plus
+  moving average, aims at -1.2 dB so a BS.1770 meter (ebur128) never reads above -1 dBTP. Tests:
+  +5 dBFS speech-like signal, tones 1-19 kHz and noise, a spike, a signal just over the ceiling,
+  a track turned up +12 dB through the renderer (also after a seek): all at or below -1 dBTP; a
+  -3 dBFS signal passes bit-identical; the old renderer tests stay bit-exact. Sabotage: no
+  limiter in `render` and a 10 % higher threshold both fail.
+- Ctrl+A and "Alles auswählen" in the context menu; Escape and a click on empty space let go. A
+  fading context menu no longer swallows the next click.
+- Playing: `EditModel::timeline_differs` decides restart vs. new mix, tested for every command;
+  removing while playing no longer makes the playhead jump.
+- Problems: unreadable names the file; no output, playback, write and cancelled export each say
+  what to do (cancelled in a calm tone). Export writes a `.part` file and renames it, so an
+  existing file is never damaged, and a stopped or failed export removes all its files.
+- Found and fixed on the way (data loss): a missing file used to drop its track and cuts from the
+  saved edit; now it waits aside, is shown with "Erneut prüfen" and returns with its cuts. Undo
+  after adding a track removed the track; added tracks now stay in every undo state and track ids
+  are never reused.
+- Journeys (`e2e/editor.spec.ts`, WebKit): ten tracks scroll in line, zoom buttons, Ctrl+A and
+  deselecting, five problem messages, the missing-file row. Sabotage: heads not following and
+  no Ctrl+A each fail.
 
 ### [ ] G2 - Edit model holds its promises for any sequence of edits
 

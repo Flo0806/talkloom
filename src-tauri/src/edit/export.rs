@@ -28,10 +28,28 @@ pub enum ExportError {
     Cancelled,
 }
 
-/// Renders `model` into `path`; `progress` gets 0..1.
+/// Renders `model` into `path`; `progress` gets 0..1. Writes next to it first and replaces
+/// `path` only when complete, so a failed or stopped export never damages an existing file.
 pub fn export(
     model: &EditModel,
     path: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(f32),
+) -> Result<(), ExportError> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let partial = path.with_file_name(format!(".{}.part", name.unwrap_or_default()));
+    let result = write(model, path, &partial, cancel, progress)
+        .and_then(|()| std::fs::rename(&partial, path).map_err(|_| ExportError::Write));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result
+}
+
+fn write(
+    model: &EditModel,
+    path: &Path,
+    partial: &Path,
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<(), ExportError> {
@@ -41,18 +59,17 @@ pub fn export(
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
     let mut sink: Box<dyn Sink> = if wav {
-        Box::new(Wav::create(path).map_err(|_| ExportError::Write)?)
+        Box::new(Wav::create(partial).map_err(|_| ExportError::Write)?)
     } else {
         Box::new(
-            Encoder::create_float(path, RATE, CHANNELS as u32).map_err(|_| ExportError::Write)?,
+            Encoder::create_float(partial, RATE, CHANNELS as u32)
+                .map_err(|_| ExportError::Write)?,
         )
     };
     let mut buffer = vec![0.0; BLOCK_FRAMES * CHANNELS];
     let mut done = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            drop(sink);
-            let _ = std::fs::remove_file(path);
             return Err(ExportError::Cancelled);
         }
         let frames = renderer
@@ -198,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_export_leaves_no_file() {
+    fn a_cancelled_export_leaves_no_file_and_keeps_the_old_one() {
         let dir = std::env::temp_dir().join(format!("talkloom-cancel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -207,6 +224,27 @@ mod tests {
         let result = export(&m, &out, &AtomicBool::new(true), |_| {});
         assert!(matches!(result, Err(ExportError::Cancelled)));
         assert!(!out.exists());
+        std::fs::write(&out, b"older export").unwrap();
+        let result = export(&m, &out, &AtomicBool::new(true), |_| {});
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert_eq!(std::fs::read(&out).unwrap(), b"older export");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "only in.flac and out.flac"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unwritable_place_fails_cleanly() {
+        let dir = std::env::temp_dir().join(format!("talkloom-nowrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = model(source(&dir));
+        let out = dir.join("no such folder").join("out.flac");
+        let result = export(&m, &out, &AtomicBool::new(false), |_| {});
+        assert!(matches!(result, Err(ExportError::Write)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

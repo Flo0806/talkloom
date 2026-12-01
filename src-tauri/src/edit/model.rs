@@ -205,6 +205,17 @@ impl EditModel {
         }
     }
 
+    /// Whether playback must start again after going from `self` to `other`: clips or tracks
+    /// changed. Volume, mute and solo alone are a new mix on the running playback.
+    pub fn timeline_differs(&self, other: &EditModel) -> bool {
+        self.tracks.len() != other.tracks.len()
+            || self
+                .tracks
+                .iter()
+                .zip(&other.tracks)
+                .any(|(a, b)| a.id != b.id || a.clips != b.clips)
+    }
+
     /// End of the last clip.
     pub fn length(&self) -> u64 {
         self.tracks
@@ -447,6 +458,29 @@ impl History {
         !self.past.is_empty()
     }
 
+    /// A track that came in outside the edit commands (a file added or back again) stays in
+    /// every undo and redo state: undoing a cut must not take a track away.
+    pub fn include(&mut self, track: &Track) {
+        for model in self.past.iter_mut().chain(self.future.iter_mut()) {
+            if model.tracks.iter().all(|t| t.id != track.id) {
+                model.tracks.push(track.clone());
+                model.tracks.sort_by_key(|t| t.id);
+            }
+            let highest = track.clips.iter().map(|c| c.id + 1).max().unwrap_or(0);
+            model.next_clip = model.next_clip.max(highest);
+        }
+    }
+
+    /// The highest track id in any undo or redo state, so a new track never takes a used id.
+    pub fn highest_track_id(&self) -> u32 {
+        self.past
+            .iter()
+            .chain(&self.future)
+            .flat_map(|m| m.tracks.iter().map(|t| t.id))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
@@ -498,6 +532,77 @@ mod tests {
             close_gap,
             tracks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_timeline_changes_restart_playback() {
+        let before = model(&[4000, 4000]);
+        let mix = [
+            EditCommand::SetGain {
+                track: 1,
+                gain_db: -3.0,
+            },
+            EditCommand::SetMuted {
+                track: 2,
+                muted: true,
+            },
+            EditCommand::SetSolo {
+                track: 1,
+                solo: true,
+            },
+            EditCommand::SetGains {
+                gains: vec![(1, 2.0), (2, -2.0)],
+            },
+        ];
+        for command in mix {
+            let mut after = before.clone();
+            after.apply(&command);
+            assert!(!before.timeline_differs(&after), "{command:?}");
+        }
+        let timeline = [
+            remove(1000, 2000, true),
+            EditCommand::Split {
+                at_ms: 1000,
+                track: Some(2),
+            },
+            EditCommand::MoveTrack {
+                track: 2,
+                delta_ms: 500,
+            },
+            EditCommand::RemoveTrack { track: 1 },
+        ];
+        for command in timeline {
+            let mut after = before.clone();
+            after.apply(&command);
+            assert!(before.timeline_differs(&after), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn undo_keeps_a_track_added_after_the_edit() {
+        let mut m = model(&[4000]);
+        let mut history = History::default();
+        history.apply(&mut m, &remove(1000, 2000, true));
+        let mut added = track(2, 3000);
+        m.tracks.push(added.clone());
+        m.complete();
+        added.clips = m.tracks[1].clips.clone();
+        history.include(&added);
+        history.undo(&mut m);
+        assert_eq!(m.tracks.len(), 2);
+        assert_eq!(clips(&m, 1), vec![(0, 0, 3000)]);
+        history.redo(&mut m);
+        assert_eq!(m.tracks.len(), 2);
+        assert_eq!(clips(&m, 0), vec![(0, 0, 1000), (1000, 2000, 4000)]);
+    }
+
+    #[test]
+    fn a_removed_track_keeps_its_id_in_the_history() {
+        let mut m = model(&[4000, 4000]);
+        let mut history = History::default();
+        history.apply(&mut m, &EditCommand::RemoveTrack { track: 2 });
+        assert_eq!(m.tracks.iter().map(|t| t.id).max(), Some(1));
+        assert_eq!(history.highest_track_id(), 2);
     }
 
     #[test]

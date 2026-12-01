@@ -282,6 +282,10 @@ pub struct EditSnapshot {
     pub job_fraction: f32,
     pub exported: Vec<PathBuf>,
     pub error: Option<EditError>,
+    /// The file `error` is about, when it is about one.
+    pub error_file: Option<PathBuf>,
+    /// Files of the edit that are gone; their tracks and cuts wait until they are back.
+    pub missing: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +295,8 @@ pub enum EditError {
     NoOutput,
     Playback,
     Write,
+    /// Not a failure: the export was stopped and nothing was kept.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -8,6 +8,7 @@ import {
   deleteChosen,
   editor,
   redo,
+  selectAll,
   selectClip,
   selectRange,
   split,
@@ -75,6 +76,9 @@ function key(event: KeyboardEvent) {
   } else if (mod && event.key.toLowerCase() === "y") {
     event.preventDefault();
     void redo();
+  } else if (mod && event.key.toLowerCase() === "a") {
+    event.preventDefault();
+    selectAll();
   } else if (event.key === "Escape") {
     selectRange(null);
     selectClip(null);
