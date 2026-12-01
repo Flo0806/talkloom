@@ -91,3 +91,64 @@ pub enum ErrorCode {
     /// The engine process died and was restarted; a running recording was saved.
     EngineRestarted,
 }
+
+/// One file of a transcription job: one speaker per file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerFile {
+    pub path: PathBuf,
+    pub speaker: String,
+}
+
+/// Sent once to a transcription worker on stdin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeJob {
+    pub files: Vec<SpeakerFile>,
+    /// ISO code like "de", or `None` to detect it.
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TranscribeStage {
+    LoadingModel,
+    Reading,
+    Recognizing,
+    Writing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TranscribeEvent {
+    /// `file` indexes the job's files; `fraction` is 0..1 within the stage.
+    Progress {
+        file: usize,
+        stage: TranscribeStage,
+        fraction: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Finished {
+        markdown: PathBuf,
+        json: PathBuf,
+        /// The first lines of the transcript, to show right away.
+        preview: String,
+    },
+    Failed {
+        code: TranscribeErrorCode,
+        file: Option<usize>,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TranscribeErrorCode {
+    ModelMissing,
+    ModelBroken,
+    Unreadable,
+    Recognition,
+    Write,
+    /// The worker process ended without a result (crash, out of memory).
+    Crashed,
+}

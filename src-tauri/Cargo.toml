@@ -22,11 +22,31 @@ crossbeam-channel = "0.5"
 dirs = "6"
 jiff = "0.2"
 libflac-sys = { version = "0.3", default-features = false, features = ["build-flac"] }
+whisper-rs = "0.16"
+symphonia = { version = "0.6", features = ["all"] }
+rubato = "5"
+audioadapter-buffers = "5"
+ureq = "3"
+sha2 = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+whisper-rs = { version = "0.16", features = ["vulkan"] }
 pipewire = "0.10"
 libc = "0.2"
 signal-hook = "0.3"
 
 [profile.release]
 lto = true
+
+# Dependencies (decoding, resampling, whisper.cpp) are unusably slow unoptimised; our own code
+# stays quick to rebuild and debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Full debug info made the build directory 17 GB and saturated the disk on every rebuild.
+# opt-level 1: generic library code (resampling, decoding) is compiled in this crate, and
+# unoptimised it took 6 s instead of a fraction for 5 min of audio.
+[profile.dev]
+debug = "line-tables-only"
+opt-level = 1
