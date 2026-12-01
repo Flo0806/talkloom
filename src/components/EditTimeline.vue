@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
   clipLength,
   command,
@@ -13,7 +14,7 @@ import {
 } from "../edit";
 import { openContextMenu, type ContextItem } from "../contextMenu";
 import { formatDuration } from "../format";
-import type { Clip, EditTrack } from "../types/protocol";
+import type { Clip, EditCommand, EditTrack } from "../types/protocol";
 import EditTrackHead from "./EditTrackHead.vue";
 import StatusRing from "./StatusRing.vue";
 
@@ -27,7 +28,8 @@ const EDGE_PX = 7;
 const MAX_ZOOM = 400;
 const SNAP_PX = 8;
 const PEAKS_PER_MS = 0.1;
-const MIN_CLIP_MS = 50;
+/** How far past a neighbour's edge a clip stays docked before it starts pushing. */
+const DOCK_PX = 28;
 
 const scroller = ref<HTMLElement>();
 const canvas = ref<HTMLCanvasElement>();
@@ -45,13 +47,12 @@ const pxPerMs = computed(() => zoom.value / 1000);
 const totalWidth = computed(() => Math.max(viewWidth.value, length.value * pxPerMs.value + 240));
 const height = computed(() => RULER + LANE * tracks.value.length);
 
-type Drag =
-  | { kind: "move"; track: number; clip: number | null; deltaMs: number }
-  | { kind: "trim"; track: number; clip: number; edge: "start" | "end"; atMs: number };
-
-/** A clip being moved or trimmed, drawn at its new place until it is let go. */
-const drag = ref<Drag | null>(null);
+/** The command a running drag would send, and the tracks as they would look after it. */
+const pending = shallowRef<EditCommand | null>(null);
+const preview = shallowRef<EditTrack[] | null>(null);
+const dragging = ref(false);
 const cursor = ref("default");
+const drawn = computed(() => preview.value ?? tracks.value);
 
 const toX = (ms: number) => ms * pxPerMs.value;
 const msAt = (clientX: number) => {
@@ -63,29 +64,33 @@ function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-/** A clip as it should be drawn now, with a running drag applied. */
-function shown(track: EditTrack, clip: Clip): Clip {
-  const d = drag.value;
-  if (!d || d.track !== track.id) return clip;
-  if (d.kind === "move" && (d.clip === null || d.clip === clip.id)) {
-    return { ...clip, positionMs: clip.positionMs + d.deltaMs };
+// The preview is computed by the same Rust code as the drop, so both always agree. Only the
+// newest request matters; one runs at a time.
+let previewRunning = false;
+async function showPreview() {
+  if (previewRunning) return;
+  previewRunning = true;
+  while (pending.value && dragging.value) {
+    const asked = pending.value;
+    const result = await invoke<EditTrack[]>("edit_preview", { command: asked });
+    if (dragging.value) preview.value = result;
+    if (pending.value === asked) break;
   }
-  if (d.kind === "trim" && d.clip === clip.id) return trimmed(track, clip, d.edge, d.atMs);
-  return clip;
+  previewRunning = false;
 }
 
-/** Mirrors the trim rules of the edit model, so the preview matches the result. */
-function trimmed(track: EditTrack, clip: Clip, edge: "start" | "end", atMs: number): Clip {
-  const end = clip.positionMs + clipLength(clip);
-  if (edge === "start") {
-    const earliest = Math.max(0, clip.positionMs - clip.sourceStartMs);
-    const at = Math.min(Math.max(atMs, earliest), end - MIN_CLIP_MS);
-    return { ...clip, positionMs: at, sourceStartMs: clip.sourceStartMs + at - clip.positionMs };
-  }
-  const latest = clip.positionMs + (track.lengthMs - clip.sourceStartMs);
-  const at = Math.max(Math.min(atMs, latest), clip.positionMs + MIN_CLIP_MS);
-  return { ...clip, sourceEndMs: clip.sourceStartMs + (at - clip.positionMs) };
+function propose(cmd: EditCommand) {
+  pending.value = cmd;
+  void showPreview();
 }
+
+// A new edit from Rust replaces the preview of the drag that caused it.
+watch(
+  () => editor.edit,
+  () => {
+    if (!dragging.value) preview.value = null;
+  },
+);
 
 /** Ruler steps that keep labels at least 90 px apart. */
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
@@ -119,14 +124,13 @@ function draw() {
   const accent = css("--accent");
   const quiet = css("--text-3");
   const chosen = editor.clip;
-  tracks.value.forEach((track, lane) => {
+  drawn.value.forEach((track, lane) => {
     const top = RULER + lane * LANE;
     g.fillStyle = css("--meter-track");
     g.fillRect(0, top + LANE - 1, width, 1);
     const values = peaks.get(track.id);
     const color = track.audible ? accent : quiet;
-    for (const original of track.clips) {
-      const clip = shown(track, original);
+    for (const clip of track.clips) {
       const x0 = toX(clip.positionMs) - left;
       const x1 = x0 + toX(clipLength(clip));
       if (x1 < 0 || x0 > width) continue;
@@ -309,36 +313,66 @@ function move(event: PointerEvent) {
     });
     return;
   }
+  dragging.value = true;
   if (gesture.kind === "trim") {
-    const at = snapTime(ms, gesture.track.id, gesture.clip.id);
-    drag.value = {
-      kind: "trim",
-      track: gesture.track.id,
-      clip: gesture.clip.id,
-      edge: gesture.edge,
-      atMs: at,
-    };
+    const { track, clip, edge } = gesture;
+    const at = dockEdge(track, clip, edge, snapTime(ms, track.id, clip.id));
+    propose({ type: "trimClip", track: track.id, clip: clip.id, edge, atMs: Math.round(at) });
     return;
   }
   const { track, clip, whole } = gesture;
-  const anchor = whole ? Math.min(...track.clips.map((c) => c.positionMs)) : clip.positionMs;
-  const span = whole
-    ? Math.max(...track.clips.map((c) => c.positionMs + clipLength(c))) - anchor
-    : clipLength(clip);
-  const start = snapBlock(anchor + ms - gesture.fromMs, span, track.id, whole ? null : clip.id);
-  drag.value = {
-    kind: "move",
-    track: track.id,
-    clip: whole ? null : clip.id,
-    deltaMs: start - anchor,
-  };
+  if (whole) {
+    const anchor = Math.min(...track.clips.map((c) => c.positionMs));
+    const span = Math.max(...track.clips.map((c) => c.positionMs + clipLength(c))) - anchor;
+    const start = snapBlock(anchor + ms - gesture.fromMs, span, track.id, null);
+    propose({ type: "moveTrack", track: track.id, deltaMs: Math.round(start - anchor) });
+    return;
+  }
+  const wanted = snapBlock(
+    clip.positionMs + ms - gesture.fromMs,
+    clipLength(clip),
+    track.id,
+    clip.id,
+  );
+  const start = dockBlock(track, clip, wanted);
+  propose({ type: "moveClip", track: track.id, clip: clip.id, positionMs: Math.round(start) });
+}
+
+/**
+ * Docking: a clip that reaches its neighbour stays against it for a moment, so it can be set
+ * edge to edge. Pulled further, Rust pushes the neighbour along.
+ */
+function dockBlock(track: EditTrack, clip: Clip, start: number): number {
+  const at = track.clips.findIndex((c) => c.id === clip.id);
+  const [prev, next] = [track.clips[at - 1], track.clips[at + 1]];
+  const len = clipLength(clip);
+  const dock = DOCK_PX / pxPerMs.value;
+  if (next && start + len > next.positionMs && start + len - next.positionMs < dock) {
+    return next.positionMs - len;
+  }
+  const prevEnd = prev ? prev.positionMs + clipLength(prev) : null;
+  if (prevEnd !== null && start < prevEnd && prevEnd - start < dock) return prevEnd;
+  return start;
+}
+
+function dockEdge(track: EditTrack, clip: Clip, edge: "start" | "end", at: number): number {
+  const index = track.clips.findIndex((c) => c.id === clip.id);
+  const dock = DOCK_PX / pxPerMs.value;
+  if (edge === "end") {
+    const next = track.clips[index + 1];
+    return next && at > next.positionMs && at - next.positionMs < dock ? next.positionMs : at;
+  }
+  const prev = track.clips[index - 1];
+  const prevEnd = prev ? prev.positionMs + clipLength(prev) : null;
+  return prevEnd !== null && at < prevEnd && prevEnd - at < dock ? prevEnd : at;
 }
 
 function up(event: PointerEvent) {
   const g = gesture;
   gesture = null;
-  const d = drag.value;
-  drag.value = null;
+  const proposed = pending.value;
+  pending.value = null;
+  dragging.value = false;
   if (!g) return;
   const moved = Math.abs(event.clientX - g.x) >= 3;
   if (!moved) {
@@ -349,28 +383,14 @@ function up(event: PointerEvent) {
     seek(msAt(event.clientX));
     return;
   }
-  if (g.kind === "trim" && d?.kind === "trim") {
+  if (g.kind !== "range" && proposed) {
     selectClip({ track: g.track.id, clip: g.clip.id });
-    void command({
-      type: "trimClip",
-      track: d.track,
-      clip: d.clip,
-      edge: d.edge,
-      atMs: Math.round(d.atMs),
+    // The preview stays until the new edit arrives, so nothing jumps back for a moment.
+    void command(proposed).finally(() => {
+      if (!dragging.value) preview.value = null;
     });
-  }
-  if (g.kind === "move" && d?.kind === "move" && Math.round(d.deltaMs) !== 0) {
-    selectClip({ track: g.track.id, clip: g.clip.id });
-    void command(
-      d.clip === null
-        ? { type: "moveTrack", track: d.track, deltaMs: Math.round(d.deltaMs) }
-        : {
-            type: "moveClip",
-            track: d.track,
-            clip: d.clip,
-            positionMs: Math.round(g.clip.positionMs + d.deltaMs),
-          },
-    );
+  } else {
+    preview.value = null;
   }
 }
 
@@ -496,7 +516,7 @@ watch(
 
 const redraw = () => requestAnimationFrame(draw);
 watch(
-  [() => editor.edit, () => editor.clip, drag, zoom, () => peaks.size, viewWidth, scrollLeft],
+  [() => editor.edit, () => editor.clip, preview, zoom, () => peaks.size, viewWidth, scrollLeft],
   redraw,
   { deep: true },
 );
@@ -540,7 +560,7 @@ onBeforeUnmount(() => {
         :style="{
           width: `${totalWidth}px`,
           height: `${height}px`,
-          cursor: drag?.kind === 'move' ? 'grabbing' : cursor,
+          cursor: dragging && cursor === 'grab' ? 'grabbing' : cursor,
         }"
         @pointerdown="down"
         @pointermove="move"
