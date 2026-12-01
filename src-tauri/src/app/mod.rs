@@ -6,6 +6,8 @@ mod engine_process;
 mod models;
 mod transcripts;
 
+pub use transcripts::speaker_name;
+
 use std::{path::PathBuf, sync::Arc};
 
 use tauri::{AppHandle, Manager, State};

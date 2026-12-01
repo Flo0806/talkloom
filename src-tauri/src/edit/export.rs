@@ -28,6 +28,41 @@ pub enum ExportError {
     Cancelled,
 }
 
+/// `talkloom --export <edit.json> <out.flac|out.wav>`: exports a saved edit without a window, for
+/// checks and scripts. Prints the time taken; exit code 1 on failure.
+pub fn run() {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let [edit, out] = args.as_slice() else {
+        eprintln!("usage: talkloom --export <edit.json> <out.flac|out.wav>");
+        std::process::exit(2);
+    };
+    let model: EditModel = match std::fs::read(edit)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+    {
+        Some(mut model) => {
+            EditModel::complete(&mut model);
+            model
+        }
+        None => {
+            eprintln!("cannot read the edit {edit}");
+            std::process::exit(1);
+        }
+    };
+    let started = std::time::Instant::now();
+    match export(&model, Path::new(out), &AtomicBool::new(false), |_| {}) {
+        Ok(()) => println!(
+            "exported {} ms of audio in {:.2} s",
+            model.length(),
+            started.elapsed().as_secs_f64()
+        ),
+        Err(error) => {
+            eprintln!("export failed: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Renders `model` into `path`; `progress` gets 0..1. Writes next to it first and replaces
 /// `path` only when complete, so a failed or stopped export never damages an existing file.
 pub fn export(

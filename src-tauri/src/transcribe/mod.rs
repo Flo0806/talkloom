@@ -2,6 +2,7 @@
 //! or an out-of-memory in whisper.cpp can never take a running recording down with it.
 
 mod audio;
+pub mod cli;
 mod conversation;
 pub mod models;
 pub mod project;
