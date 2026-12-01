@@ -15,8 +15,8 @@ Stack: Tauri 2 + Rust core, frontend Vue 3 + TypeScript + Vite, plain CSS with d
 - Rust tooling: use what is modern and common, no need to ask.
 - Keep Flo's PC usable (2026-12-01): cargo is capped at 4 jobs (`src-tauri/.cargo/config.toml`).
   Run own builds with `nice -n 19 ionice -c3`, prefer `cargo check` over `cargo build`, and
-  run GPU transcription tests only when Flo agrees or at night. Flo runs the app with
-  `pnpm dev:app` (no Rust rebuild on every save); tell him when a restart is worth it.
+  GPU transcription tests are fine. The app runs only when Claude says "guck": then Flo starts
+  `pnpm dev:app` (no Rust rebuild on every save) and ends it when he wants his PC back.
 
 ## Architecture
 
