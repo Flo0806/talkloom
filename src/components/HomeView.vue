@@ -1,0 +1,89 @@
+<script setup lang="ts">
+import HomeTile from "./HomeTile.vue";
+
+defineEmits<{ open: ["record"] }>();
+</script>
+
+<template>
+  <section class="home">
+    <header class="intro">
+      <h1>Was möchtest du tun?</h1>
+      <p>Aufnehmen, schneiden, verschriftlichen. Alles bleibt auf deinem Rechner.</p>
+    </header>
+    <div class="tiles">
+      <HomeTile
+        title="Aufnehmen"
+        text="Ton von Apps und Browser-Tabs aufzeichnen, auch mehrere gleichzeitig."
+        tone="record"
+        @click="$emit('open', 'record')"
+      >
+        <circle cx="16" cy="16" r="7" fill="currentColor" />
+        <circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="2" />
+      </HomeTile>
+      <HomeTile
+        title="Schneiden"
+        text="Spuren anordnen, kürzen, lauter und leiser machen."
+        tone="edit"
+        soon
+      >
+        <circle cx="10" cy="22" r="4" fill="none" stroke="currentColor" stroke-width="2" />
+        <circle cx="22" cy="22" r="4" fill="none" stroke="currentColor" stroke-width="2" />
+        <path
+          d="M12.5 19 24 6M19.5 19 8 6"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+        />
+      </HomeTile>
+      <HomeTile
+        title="Transkribieren"
+        text="Aus Gesprächen Text machen, mit Sprechern und Zeitmarken."
+        tone="transcribe"
+        soon
+      >
+        <path
+          d="M7 9h18M7 15h18M7 21h11"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+        />
+      </HomeTile>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.home {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-7);
+  max-width: 980px;
+  margin: 0 auto;
+  padding-bottom: var(--space-7);
+}
+
+.intro {
+  text-align: center;
+}
+
+h1 {
+  margin: 0 0 var(--space-2);
+  font-size: 34px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-5);
+}
+</style>
