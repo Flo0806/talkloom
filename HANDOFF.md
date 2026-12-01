@@ -121,3 +121,24 @@ Installing them is Flo's machine - say what and why first.
 ## Open with Flo
 
 - Confirm stage 1 as written above.
+
+## Stage 2 (Transcribe) - status 2026-12-01 19:30, paused (Flo's D&D evening)
+
+Done, not committed yet (clippy fails only because `ModelStatus` is not used until the app
+side exists):
+
+- `src-tauri/src/transcribe/`: `audio` (symphonia decode + rubato to 16 kHz mono), `models`
+  (pinned Hugging Face URLs, SHA-256 check; models already downloaded to
+  `~/.local/share/talkloom/models`), `packing` (pack VAD speech into <=28 s windows, map times
+  back), `whisper` (whisper-rs + Vulkan, language detected once per file, hallucination filter),
+  `conversation` (timeline, overlaps, Markdown + JSON), `mod.rs` (worker `talkloom --transcribe`).
+- 26 unit tests green. First real run (6 Craig tracks, 5 min) worked on the GPU but took 118 s
+  because every tiny VAD window cost a full 30 s Whisper pass; `packing` is the fix, not yet
+  measured on real data.
+
+Next:
+1. Measure packing on the Craig excerpt (scratchpad job file `job5.json`), compare speed and
+   check timestamps against the old run.
+2. App side: worker process supervisor, model download commands with progress, dialog plugin.
+3. Transcribe view (drop zone, speaker names, model card, progress, result) + "Transkribieren"
+   button after a recording. Then commit.
