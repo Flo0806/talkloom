@@ -215,8 +215,8 @@ impl Project {
         let markdown = conversation::markdown(&header, &turns);
         let json = conversation::json(&header, &turns);
         if let (Some(md), Some(js)) = (&self.data.markdown, &self.data.json)
-            && fs::write(md, &markdown)
-                .and_then(|()| fs::write(js, &json))
+            && write_whole(md, &markdown)
+                .and_then(|()| write_whole(js, &json))
                 .is_ok()
         {
             return Ok(());
@@ -228,8 +228,8 @@ impl Project {
         for folder in [self.data.folder.clone(), fallback] {
             let _ = fs::create_dir_all(&folder);
             let (md, js) = output_paths(&folder);
-            if fs::write(&md, &markdown)
-                .and_then(|()| fs::write(&js, &json))
+            if write_whole(&md, &markdown)
+                .and_then(|()| write_whole(&js, &json))
                 .is_ok()
             {
                 self.data.markdown = Some(md);
@@ -241,7 +241,7 @@ impl Project {
     }
 
     /// Moves the written transcript to the trash and forgets the project.
-    pub fn discard(self) -> io::Result<()> {
+    pub fn discard(&self) -> io::Result<()> {
         let outputs: Vec<&PathBuf> = [&self.data.markdown, &self.data.json]
             .into_iter()
             .flatten()
@@ -370,6 +370,17 @@ pub(crate) fn folder_key(folder: &Path) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
+/// Replaces a file only once its new content is complete: a full disk leaves the old version.
+fn write_whole(path: &Path, content: &str) -> io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let partial = path.with_file_name(format!(".{}.part", name.unwrap_or_default()));
+    fs::write(&partial, content)
+        .and_then(|()| fs::rename(&partial, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })
+}
+
 /// `Transkript.md` / `.json`, numbered when another transcript already exists there.
 fn output_paths(folder: &Path) -> (PathBuf, PathBuf) {
     (1..)
@@ -482,6 +493,13 @@ mod tests {
         p.render().unwrap();
         assert_eq!(p.data.markdown, first);
         assert!(!s.0.join("audio/Transkript 2.md").exists());
+        // Written whole and put in place: nothing half-written is left next to it.
+        let leftovers: Vec<_> = fs::read_dir(s.0.join("audio"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

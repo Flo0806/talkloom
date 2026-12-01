@@ -78,23 +78,40 @@ impl Transcripts {
         }
     }
 
+    /// Like `change`, but only while the project of `folder` is the open one: a worker's results
+    /// never land in a project opened after it started.
+    fn change_in(&self, folder: &Path, edit: impl FnOnce(&mut Project)) {
+        let mut project = self.project();
+        if let Some(project) = project.as_mut().filter(|p| p.folder() == folder) {
+            edit(project);
+            let _ = self.finish_change(project);
+        }
+    }
+
+    /// Moves the transcript to the trash and forgets the project; when that fails, everything
+    /// stays as it was.
     pub fn discard(&self) -> Result<(), String> {
         self.cancel();
-        let project = self.project().take();
-        project.map_or(Ok(()), |p| p.discard().map_err(|e| e.to_string()))
+        let mut project = self.project();
+        if let Some(open) = project.as_ref() {
+            open.discard().map_err(|e| e.to_string())?;
+        }
+        *project = None;
+        Ok(())
     }
 
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
         self.cancel();
-        let job = {
+        let (folder, job) = {
             let project = self.project();
             let Some(project) = project.as_ref() else {
                 return Ok(());
             };
-            TranscribeJob {
+            let job = TranscribeJob {
                 files: project.pending(),
                 language: project.language().map(str::to_owned),
-            }
+            };
+            (project.folder().to_owned(), job)
         };
         if job.files.is_empty() {
             return Ok(());
@@ -125,9 +142,13 @@ impl Transcripts {
             let mut ended = false;
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
+                // A stopped worker's last lines are not news any more.
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
                 if let Ok(event) = serde_json::from_str::<WorkerEvent>(&line) {
                     ended |= matches!(event, WorkerEvent::Done | WorkerEvent::Failed { .. });
-                    this.on_worker(event);
+                    this.on_worker(&folder, event);
                 }
             }
             if !ended && !cancelled.load(Ordering::Relaxed) {
@@ -136,11 +157,18 @@ impl Transcripts {
                 });
             }
             if !cancelled.load(Ordering::Relaxed) {
-                let mut running = this.running.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(mut job) = running.take() {
+                // Only this run is cleared up, never one started after it; and the wait for the
+                // process happens outside the lock.
+                let finished = {
+                    let mut running = this.running.lock().unwrap_or_else(|e| e.into_inner());
+                    match running.as_ref() {
+                        Some(job) if Arc::ptr_eq(&job.cancelled, &cancelled) => running.take(),
+                        _ => None,
+                    }
+                };
+                if let Some(mut job) = finished {
                     let _ = job.child.wait();
                 }
-                drop(running);
                 this.emit_snapshot();
             }
         });
@@ -165,7 +193,7 @@ impl Transcripts {
         self.running.lock().is_ok_and(|r| r.is_some())
     }
 
-    fn on_worker(&self, event: WorkerEvent) {
+    fn on_worker(&self, folder: &Path, event: WorkerEvent) {
         match event {
             WorkerEvent::Progress {
                 file,
@@ -184,9 +212,11 @@ impl Transcripts {
                 duration_ms,
                 segments,
             } => {
-                self.change(|p| p.record(file, language, duration_ms, segments));
+                self.change_in(folder, |p| p.record(file, language, duration_ms, segments));
             }
-            WorkerEvent::FileFailed { file, code, .. } => self.change(|p| p.fail(file, code)),
+            WorkerEvent::FileFailed { file, code, .. } => {
+                self.change_in(folder, |p| p.fail(file, code));
+            }
             WorkerEvent::Failed { code, .. } => self.emit_run(RunEvent::Failed { code }),
             WorkerEvent::Done => {}
         }
