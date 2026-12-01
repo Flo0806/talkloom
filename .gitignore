@@ -4,3 +4,5 @@ src-tauri/target/
 src-tauri/gen/
 .remember/
 dist-deb/
+test-results/
+playwright-report/

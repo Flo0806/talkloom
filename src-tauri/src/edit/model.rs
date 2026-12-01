@@ -723,7 +723,11 @@ mod tests {
         let mut m = model(&[10_000]);
         let id = m.tracks[0].clips[0].id;
         m.apply(&trim(id, Edge::End, 0));
-        assert_eq!(m.tracks[0].clips[0].len(), MIN_CLIP_MS);
+        assert_eq!(
+            m.tracks[0].clips[0].len(),
+            50,
+            "the shortest clip stays grabbable"
+        );
     }
 
     #[test]

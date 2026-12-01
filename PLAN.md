@@ -32,7 +32,7 @@ tests, no E2E yet.
 
 ## Slices
 
-### [ ] G0 - `pnpm verify`
+### [x] G0 - `pnpm verify`
 
 One command, cheap to expensive, exit 0 or not:
 
@@ -51,6 +51,13 @@ Accept:
 - Sabotage probe: breaking one rule in each gate (on a copy, restored afterwards) makes it fail.
 - Playwright WebKit needs a browser download (~100 MB). If it also needs system packages, use
   Chromium for this run and note it at the top for Flo.
+
+Result: `scripts/verify.sh` (`pnpm verify`) runs the six gates under `nice -n 19` with two jobs and
+exits 0 (73 Rust tests, engine E2E 17/17). Playwright WebKit 27.2 runs headless without system
+packages. Sabotage probes, each on a copy and restored: misformatted line (oxfmt), unused function
+(oxlint), unused Rust fn (clippy), `MIN_CLIP_MS` 50 -> 5 (cargo test; this one first stayed green
+because the test compared against the constant, now pinned to 50 ms), `padStart(1)` (vitest),
+changed home heading (Playwright), copy instead of rename on stop (engine E2E): all seven fail.
 
 ### [ ] G1 - Round off the editor
 
