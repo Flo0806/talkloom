@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { notify } from "../engine";
 import { fileName } from "../format";
@@ -33,6 +33,20 @@ async function choose() {
   if (picked) await add(Array.isArray(picked) ? picked : [picked]);
 }
 
+async function startNew() {
+  const name = fileName(t.project?.folder ?? "");
+  const sure = await ask(
+    `Dein Transkript bleibt gespeichert, auch die Dateien im Ordner „${name}“. Ziehst du später Dateien aus diesem Ordner hinein, ist alles wieder da.`,
+    {
+      title: "Neues Transkript beginnen?",
+      kind: "info",
+      okLabel: "Neu beginnen",
+      cancelLabel: "Abbrechen",
+    },
+  );
+  if (sure) await closeProject();
+}
+
 let unlisten: (() => void) | undefined;
 onMounted(async () => {
   unlisten = await getCurrentWebview().onDragDropEvent((event) => {
@@ -52,7 +66,7 @@ onBeforeUnmount(() => unlisten?.());
         <p v-if="project">{{ fileName(project.folder) }}</p>
         <p v-else>Eine Datei pro Person ergibt das beste Ergebnis.</p>
       </div>
-      <button v-if="project && !running" class="secondary" @click="closeProject">
+      <button v-if="project && !running" class="secondary" @click="startNew">
         Neues Transkript
       </button>
     </header>
