@@ -66,13 +66,13 @@ impl Transcriber {
     }
 
     /// `language` is an ISO code ("de") or `None` to detect it. `progress` gets 0..1.
+    /// Returns the segments and the language used.
     pub fn run(
         &mut self,
         samples: &[f32],
-        speaker: usize,
         language: Option<&str>,
         mut progress: impl FnMut(f32),
-    ) -> Result<Vec<Segment>, WhisperFailure> {
+    ) -> Result<(Vec<Segment>, Option<String>), WhisperFailure> {
         let windows = self.speech_windows(samples)?;
         let total: usize = windows.iter().map(|(a, b)| b - a).sum::<usize>().max(1);
         let mut state = self
@@ -81,9 +81,15 @@ impl Transcriber {
             .map_err(|_| WhisperFailure::Run)?;
         let eot = self.context.token_eot();
         let (mut segments, mut done) = (Vec::new(), 0);
-        // Detected once on the first window and then kept: a short "Ja." alone is easily
-        // taken for another language.
-        let mut language = language.map(str::to_owned);
+        // Detected once, on the longest window, and then kept for the whole file: a short
+        // "Ja." alone is easily taken for another language.
+        let language = match language {
+            Some(language) => Some(language.to_owned()),
+            None => match windows.iter().max_by_key(|(a, b)| b - a) {
+                Some(&(start, end)) => detect_language(&mut state, &samples[start..end])?,
+                None => None,
+            },
+        };
         progress(0.0);
 
         for (start, end) in windows {
@@ -104,10 +110,6 @@ impl Transcriber {
             state
                 .full(params, &samples[start..end])
                 .map_err(|_| WhisperFailure::Run)?;
-            if language.is_none() {
-                language =
-                    whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_owned);
-            }
 
             let offset_ms = start as u64 * 1000 / u64::from(WHISPER_RATE);
             let time = |centiseconds: i64| offset_ms + cs_to_ms(centiseconds);
@@ -149,7 +151,7 @@ impl Transcriber {
                 }
                 words.retain(|w| !w.text.is_empty());
                 segments.push(Segment {
-                    speaker,
+                    speaker: 0,
                     start_ms: time(segment.start_timestamp()),
                     end_ms: time(segment.end_timestamp()),
                     text,
@@ -159,7 +161,7 @@ impl Transcriber {
             done += end - start;
             progress(done as f32 / total as f32);
         }
-        Ok(segments)
+        Ok((segments, language))
     }
 
     fn speech_windows(&mut self, samples: &[f32]) -> Result<Vec<(usize, usize)>, WhisperFailure> {
@@ -174,6 +176,20 @@ impl Transcriber {
         let spans = speech.map(|s| (s.start / 100.0, s.end / 100.0));
         Ok(windows(spans, samples.len()))
     }
+}
+
+fn detect_language(
+    state: &mut whisper_rs::WhisperState,
+    audio: &[f32],
+) -> Result<Option<String>, WhisperFailure> {
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_language(Some("auto"));
+    params.set_detect_language(true);
+    params.set_n_threads(threads());
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    state.full(params, audio).map_err(|_| WhisperFailure::Run)?;
+    Ok(whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_owned))
 }
 
 /// Joins speech spans (seconds) into padded, contiguous windows (sample ranges).

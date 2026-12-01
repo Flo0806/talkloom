@@ -1,7 +1,24 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import { engine } from "../engine";
+import { formatDuration } from "../format";
+import { overallFraction, position, running, transcription } from "../transcribe";
 import HomeTile from "./HomeTile.vue";
 
 defineEmits<{ open: ["record" | "transcribe"] }>();
+
+const recordingBusy = computed(() =>
+  engine.recording
+    ? { label: `Nimmt auf · ${formatDuration(engine.recordingMs)}`, fraction: 0 }
+    : null,
+);
+const transcribeBusy = computed(() => {
+  if (!running.value) return null;
+  // Read to stay reactive: progress events change it.
+  void transcription.current;
+  const { index, total } = position.value;
+  return { label: total > 1 ? `${index} von ${total}` : "Läuft", fraction: overallFraction() };
+});
 </script>
 
 <template>
@@ -15,6 +32,7 @@ defineEmits<{ open: ["record" | "transcribe"] }>();
         title="Aufnehmen"
         text="Ton von Apps und Browser-Tabs aufzeichnen, auch mehrere gleichzeitig."
         tone="record"
+        :busy="recordingBusy"
         @click="$emit('open', 'record')"
       >
         <circle cx="16" cy="16" r="7" fill="currentColor" />
@@ -39,6 +57,7 @@ defineEmits<{ open: ["record" | "transcribe"] }>();
         title="Transkribieren"
         text="Aus Gesprächen Text machen, mit Sprechern und Zeitmarken."
         tone="transcribe"
+        :busy="transcribeBusy"
         @click="$emit('open', 'transcribe')"
       >
         <path

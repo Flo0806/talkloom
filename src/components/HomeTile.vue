@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import StatusRing from "./StatusRing.vue";
+
 defineProps<{
   title: string;
   text: string;
   tone: "record" | "edit" | "transcribe";
   soon?: boolean;
+  /** Shown while this task works in the background. */
+  busy?: { label: string; fraction: number } | null;
 }>();
 </script>
 
@@ -15,6 +19,10 @@ defineProps<{
     <span class="title">{{ title }}</span>
     <span class="text">{{ text }}</span>
     <span v-if="soon" class="badge">Bald</span>
+    <span v-else-if="busy" class="badge busy">
+      <StatusRing :status="busy.fraction > 0 ? 'running' : 'preparing'" :fraction="busy.fraction" />
+      {{ busy.label }}
+    </span>
   </button>
 </template>
 
@@ -92,6 +100,15 @@ defineProps<{
 
 .soon .icon {
   filter: saturate(0.4);
+}
+
+.badge.busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 5px;
+  color: var(--text);
+  background: var(--accent-soft);
 }
 
 .badge {

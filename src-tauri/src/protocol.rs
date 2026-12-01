@@ -92,20 +92,20 @@ pub enum ErrorCode {
     EngineRestarted,
 }
 
-/// One file of a transcription job: one speaker per file.
+/// One file for the transcription worker. `id` is the file's id in its project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SpeakerFile {
+pub struct WorkerFile {
+    pub id: u32,
     pub path: PathBuf,
-    pub speaker: String,
 }
 
 /// Sent once to a transcription worker on stdin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeJob {
-    pub files: Vec<SpeakerFile>,
-    /// ISO code like "de", or `None` to detect it.
+    pub files: Vec<WorkerFile>,
+    /// ISO code like "de", or `None` to detect it per file.
     pub language: Option<String>,
 }
 
@@ -113,32 +113,40 @@ pub struct TranscribeJob {
 #[serde(rename_all = "camelCase")]
 pub enum TranscribeStage {
     LoadingModel,
-    Reading,
+    /// Reading the file and finding the speech; no fraction known.
+    Preparing,
     Recognizing,
-    Writing,
 }
 
+/// What a worker reports on stdout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum TranscribeEvent {
-    /// `file` indexes the job's files; `fraction` is 0..1 within the stage.
+pub enum WorkerEvent {
+    /// `fraction` is 0..1 within the stage.
     Progress {
-        file: usize,
+        file: u32,
         stage: TranscribeStage,
         fraction: f32,
     },
     #[serde(rename_all = "camelCase")]
-    Finished {
-        markdown: PathBuf,
-        json: PathBuf,
-        /// The first lines of the transcript, to show right away.
-        preview: String,
+    FileDone {
+        file: u32,
+        language: Option<String>,
+        duration_ms: u64,
+        segments: Vec<crate::transcribe::Segment>,
     },
-    Failed {
+    FileFailed {
+        file: u32,
         code: TranscribeErrorCode,
-        file: Option<usize>,
         message: String,
     },
+    /// The whole job failed (no model, ...); no more events follow.
+    Failed {
+        code: TranscribeErrorCode,
+        message: String,
+    },
+    /// All files were handled.
+    Done,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +159,69 @@ pub enum TranscribeErrorCode {
     Write,
     /// The worker process ended without a result (crash, out of memory).
     Crashed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum FileState {
+    /// Not recognised yet, or marked to be recognised again.
+    Pending,
+    #[serde(rename_all = "camelCase")]
+    Done {
+        turns: usize,
+        duration_ms: u64,
+    },
+    Failed {
+        code: TranscribeErrorCode,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFile {
+    pub id: u32,
+    pub path: PathBuf,
+    pub speaker: String,
+    #[serde(flatten)]
+    pub state: FileState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewLine {
+    pub start_ms: u64,
+    pub speaker: String,
+    pub text: String,
+    pub overlaps: bool,
+}
+
+/// Everything the window shows about the open transcript, sent after every change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSnapshot {
+    pub folder: PathBuf,
+    pub files: Vec<ProjectFile>,
+    /// Chosen language, `None` for automatic.
+    pub language: Option<String>,
+    /// What was detected, for "Deutsch erkannt".
+    pub detected_language: Option<String>,
+    pub markdown: Option<PathBuf>,
+    pub json: Option<PathBuf>,
+    pub preview: Vec<PreviewLine>,
+    pub running: bool,
+}
+
+/// Progress of the running job, sent to the window as it comes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum RunEvent {
+    Progress {
+        file: u32,
+        stage: TranscribeStage,
+        fraction: f32,
+    },
+    /// The job stopped before finishing everything.
+    Failed { code: TranscribeErrorCode },
 }
 
 /// State of the speech models, sent whenever it changes.

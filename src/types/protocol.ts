@@ -32,11 +32,7 @@ export type EngineEvent =
   | { type: "repaired"; files: string[] }
   | { type: "error"; code: ErrorCode; message: string };
 
-export type SpeakerFile = { path: string; speaker: string };
-
-export type TranscribeJob = { files: SpeakerFile[]; language: string | null };
-
-export type TranscribeStage = "loadingModel" | "reading" | "recognizing" | "writing";
+export type TranscribeStage = "loadingModel" | "preparing" | "recognizing";
 
 export type TranscribeErrorCode =
   | "modelMissing"
@@ -46,10 +42,29 @@ export type TranscribeErrorCode =
   | "write"
   | "crashed";
 
-export type TranscribeEvent =
+export type FileState =
+  | { state: "pending" }
+  | { state: "done"; turns: number; durationMs: number }
+  | { state: "failed"; code: TranscribeErrorCode };
+
+export type ProjectFile = { id: number; path: string; speaker: string } & FileState;
+
+export type PreviewLine = { startMs: number; speaker: string; text: string; overlaps: boolean };
+
+export type ProjectSnapshot = {
+  folder: string;
+  files: ProjectFile[];
+  language: string | null;
+  detectedLanguage: string | null;
+  markdown: string | null;
+  json: string | null;
+  preview: PreviewLine[];
+  running: boolean;
+};
+
+export type RunEvent =
   | { type: "progress"; file: number; stage: TranscribeStage; fraction: number }
-  | { type: "finished"; markdown: string; json: string; preview: string }
-  | { type: "failed"; code: TranscribeErrorCode; file: number | null; message: string };
+  | { type: "failed"; code: TranscribeErrorCode };
 
 export type ModelError = "network" | "checksum" | "write";
 

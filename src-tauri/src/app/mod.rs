@@ -3,17 +3,17 @@
 
 mod engine_process;
 mod models;
-mod transcribe_process;
+mod transcripts;
 
 use std::{path::PathBuf, sync::Arc};
 
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::protocol::{Command, ModelStatus, TranscribeJob};
+use crate::protocol::{Command, ModelStatus, ProjectSnapshot};
 use engine_process::EngineProcess;
 use models::Models;
-use transcribe_process::TranscribeProcess;
+use transcripts::Transcripts;
 
 #[tauri::command]
 fn engine_send(command: Command, engine: State<'_, Arc<EngineProcess>>) -> Result<(), String> {
@@ -35,18 +35,56 @@ fn open_file(path: PathBuf, app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+type Shared<'a> = State<'a, Arc<Transcripts>>;
+
 #[tauri::command]
-fn transcribe_start(
-    job: TranscribeJob,
-    app: AppHandle,
-    process: State<'_, TranscribeProcess>,
-) -> Result<(), String> {
-    process.start(app, &job)
+fn project_get(transcripts: Shared<'_>) -> Option<ProjectSnapshot> {
+    transcripts.snapshot()
 }
 
 #[tauri::command]
-fn transcribe_cancel(process: State<'_, TranscribeProcess>) {
-    process.cancel();
+fn project_add(paths: Vec<PathBuf>, transcripts: Shared<'_>) {
+    transcripts.add(paths);
+}
+
+#[tauri::command]
+fn project_close(transcripts: Shared<'_>) {
+    transcripts.close();
+}
+
+#[tauri::command]
+fn project_rename(file: u32, speaker: String, transcripts: Shared<'_>) {
+    transcripts.change(|p| p.rename(file, &speaker));
+}
+
+#[tauri::command]
+fn project_remove(file: u32, transcripts: Shared<'_>) {
+    transcripts.change(|p| p.remove(file));
+}
+
+#[tauri::command]
+fn project_redo(file: u32, transcripts: Shared<'_>) {
+    transcripts.change(|p| p.redo(file));
+}
+
+#[tauri::command]
+fn project_language(language: Option<String>, transcripts: Shared<'_>) {
+    transcripts.change(|p| p.set_language(language));
+}
+
+#[tauri::command]
+fn project_discard(transcripts: Shared<'_>) -> Result<(), String> {
+    transcripts.discard()
+}
+
+#[tauri::command]
+fn transcribe_start(transcripts: Shared<'_>) -> Result<(), String> {
+    transcripts.start()
+}
+
+#[tauri::command]
+fn transcribe_cancel(transcripts: Shared<'_>) {
+    transcripts.cancel();
 }
 
 #[tauri::command]
@@ -70,7 +108,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(EngineProcess::start(app.handle().clone()));
-            app.manage(TranscribeProcess::default());
+            app.manage(Transcripts::new(app.handle().clone()));
             app.manage(Arc::new(Models::default()));
             Ok(())
         })
@@ -78,6 +116,14 @@ pub fn run() {
             engine_send,
             reveal,
             open_file,
+            project_get,
+            project_add,
+            project_close,
+            project_rename,
+            project_remove,
+            project_redo,
+            project_language,
+            project_discard,
             transcribe_start,
             transcribe_cancel,
             models_status,

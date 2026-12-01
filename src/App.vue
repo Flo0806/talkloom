@@ -6,18 +6,47 @@ import NoticeStack from "./components/NoticeStack.vue";
 import RecordView from "./components/RecordView.vue";
 import TitleBar from "./components/TitleBar.vue";
 import TranscribeView from "./components/TranscribeView.vue";
-import { connectEngine } from "./engine";
-import { connectTranscription, useFiles } from "./transcribe";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { connectEngine, engine } from "./engine";
+import { connectTranscription, running, startWith } from "./transcribe";
 
 type View = "home" | "record" | "transcribe";
 const view = ref<View>("home");
 
-function transcribeRecording(files: string[]) {
-  useFiles(files);
+async function transcribeRecording(files: string[]) {
+  await startWith(files);
   view.value = "transcribe";
 }
 
-onMounted(() => Promise.all([connectEngine(), connectTranscription()]));
+/** Asks before closing while something is still at work; finished work is safe either way. */
+async function confirmClose(): Promise<boolean> {
+  const what = engine.recording
+    ? {
+        title: "Aufnahme läuft",
+        text: "Wenn du Talkloom jetzt beendest, endet die Aufnahme. Bisher Aufgenommenes ist gespeichert.",
+      }
+    : running.value
+      ? {
+          title: "Transkription läuft",
+          text: "Wenn du Talkloom jetzt beendest, wird sie angehalten. Fertige Dateien bleiben erhalten.",
+        }
+      : null;
+  if (!what) return true;
+  return ask(what.text, {
+    title: what.title,
+    kind: "warning",
+    okLabel: "Beenden",
+    cancelLabel: "Weiterlaufen lassen",
+  });
+}
+
+onMounted(async () => {
+  await Promise.all([connectEngine(), connectTranscription()]);
+  await getCurrentWindow().onCloseRequested(async (event) => {
+    if (!(await confirmClose())) event.preventDefault();
+  });
+});
 </script>
 
 <template>

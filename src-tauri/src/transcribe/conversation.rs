@@ -1,9 +1,9 @@
 //! Turns per-speaker segments into one conversation and writes it as Markdown and JSON.
 //! Pure, so the format is easy to test.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Word {
     pub text: String,
@@ -12,10 +12,10 @@ pub struct Word {
     pub probability: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
-    /// Index into the speaker list.
+    /// Index into the speaker list; set when a transcript is put together.
     pub speaker: usize,
     pub start_ms: u64,
     pub end_ms: u64,

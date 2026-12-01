@@ -4,18 +4,14 @@
 mod audio;
 mod conversation;
 pub mod models;
+pub mod project;
 mod whisper;
 
-use std::{
-    io::{BufRead, Write},
-    path::{Path, PathBuf},
-};
+use std::io::{BufRead, Write};
 
-use crate::protocol::{TranscribeErrorCode, TranscribeEvent, TranscribeJob, TranscribeStage};
-use conversation::Header;
+use crate::protocol::{TranscribeErrorCode, TranscribeJob, TranscribeStage, WorkerEvent};
+pub use conversation::Segment;
 use whisper::Transcriber;
-
-const PREVIEW_TURNS: usize = 12;
 
 pub fn run() {
     // whisper.cpp logs every step to stderr; routed into `log` without a logger, it stays quiet.
@@ -29,126 +25,80 @@ pub fn run() {
         Err(error) => {
             return fail(
                 TranscribeErrorCode::Recognition,
-                None,
                 &format!("bad job: {error}"),
             );
         }
     };
-    match transcribe(&job) {
-        Ok(event) => emit(&event),
-        Err((code, file, message)) => fail(code, file, &message),
-    }
-}
-
-type Failure = (TranscribeErrorCode, Option<usize>, String);
-
-fn transcribe(job: &TranscribeJob) -> Result<TranscribeEvent, Failure> {
-    use TranscribeErrorCode as Code;
     if !models::ready() {
-        return Err((
-            Code::ModelMissing,
-            None,
-            "speech model not downloaded".into(),
-        ));
+        return fail(
+            TranscribeErrorCode::ModelMissing,
+            "speech model not downloaded",
+        );
     }
-    progress(0, TranscribeStage::LoadingModel, 0.0);
-    let mut transcriber =
-        Transcriber::load(&models::path(&models::WHISPER), &models::path(&models::VAD))
-            .map_err(|e| (Code::ModelBroken, None, e.to_string()))?;
-
-    let (mut segments, mut duration_ms) = (Vec::new(), 0);
-    for (index, file) in job.files.iter().enumerate() {
-        progress(index, TranscribeStage::Reading, 0.0);
-        let samples =
-            audio::load(&file.path).map_err(|e| (Code::Unreadable, Some(index), e.to_string()))?;
-        duration_ms = duration_ms.max(samples.len() as u64 * 1000 / u64::from(audio::WHISPER_RATE));
-        let found = transcriber
-            .run(&samples, index, job.language.as_deref(), |f| {
-                progress(index, TranscribeStage::Recognizing, f)
-            })
-            .map_err(|e| (Code::Recognition, Some(index), e.to_string()))?;
-        segments.extend(found);
-    }
-
-    progress(
-        job.files.len().saturating_sub(1),
-        TranscribeStage::Writing,
-        0.0,
-    );
-    let header = Header {
-        speakers: job.files.iter().map(|f| f.speaker.clone()).collect(),
-        files: job.files.iter().map(|f| file_name(&f.path)).collect(),
-        duration_ms,
-        model: models::WHISPER_NAME.into(),
-        created: jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string(),
-    };
-    let turns = conversation::conversation(segments);
-    let folder = job
-        .files
-        .first()
-        .and_then(|f| f.path.parent())
-        .unwrap_or(Path::new("."));
-    let (markdown, json) = output_paths(folder);
-    let write_error = |e: std::io::Error| (Code::Write, None, e.to_string());
-    std::fs::write(&markdown, conversation::markdown(&header, &turns)).map_err(write_error)?;
-    std::fs::write(&json, conversation::json(&header, &turns)).map_err(write_error)?;
-
-    let preview = conversation::markdown(&header, &turns[..turns.len().min(PREVIEW_TURNS)]);
-    let preview = preview
-        .split("\n\n")
-        .skip(2)
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    Ok(TranscribeEvent::Finished {
-        markdown,
-        json,
-        preview,
-    })
-}
-
-/// `Transkript.md` / `.json`, numbered when a transcript already exists there.
-fn output_paths(folder: &Path) -> (PathBuf, PathBuf) {
-    (1..)
-        .map(|n| {
-            if n == 1 {
-                "Transkript".to_owned()
-            } else {
-                format!("Transkript {n}")
-            }
-        })
-        .map(|name| {
-            (
-                folder.join(format!("{name}.md")),
-                folder.join(format!("{name}.json")),
-            )
-        })
-        .find(|(md, json)| !md.exists() && !json.exists())
-        .expect("a free name")
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn progress(file: usize, stage: TranscribeStage, fraction: f32) {
-    emit(&TranscribeEvent::Progress {
-        file,
-        stage,
-        fraction,
+    let first = job.files.first().map_or(0, |f| f.id);
+    emit(&WorkerEvent::Progress {
+        file: first,
+        stage: TranscribeStage::LoadingModel,
+        fraction: 0.0,
     });
+    let mut transcriber =
+        match Transcriber::load(&models::path(&models::WHISPER), &models::path(&models::VAD)) {
+            Ok(transcriber) => transcriber,
+            Err(error) => return fail(TranscribeErrorCode::ModelBroken, &error.to_string()),
+        };
+
+    // One file failing never stops the others.
+    for file in &job.files {
+        let id = file.id;
+        emit(&WorkerEvent::Progress {
+            file: id,
+            stage: TranscribeStage::Preparing,
+            fraction: 0.0,
+        });
+        let samples = match audio::load(&file.path) {
+            Ok(samples) => samples,
+            Err(error) => {
+                emit(&WorkerEvent::FileFailed {
+                    file: id,
+                    code: TranscribeErrorCode::Unreadable,
+                    message: error.to_string(),
+                });
+                continue;
+            }
+        };
+        let duration_ms = samples.len() as u64 * 1000 / u64::from(audio::WHISPER_RATE);
+        let result = transcriber.run(&samples, job.language.as_deref(), |fraction| {
+            emit(&WorkerEvent::Progress {
+                file: id,
+                stage: TranscribeStage::Recognizing,
+                fraction,
+            })
+        });
+        match result {
+            Ok((segments, language)) => emit(&WorkerEvent::FileDone {
+                file: id,
+                language,
+                duration_ms,
+                segments,
+            }),
+            Err(error) => emit(&WorkerEvent::FileFailed {
+                file: id,
+                code: TranscribeErrorCode::Recognition,
+                message: error.to_string(),
+            }),
+        }
+    }
+    emit(&WorkerEvent::Done);
 }
 
-fn fail(code: TranscribeErrorCode, file: Option<usize>, message: &str) {
-    emit(&TranscribeEvent::Failed {
+fn fail(code: TranscribeErrorCode, message: &str) {
+    emit(&WorkerEvent::Failed {
         code,
-        file,
         message: message.into(),
     });
 }
 
-fn emit(event: &TranscribeEvent) {
+fn emit(event: &WorkerEvent) {
     let mut out = std::io::stdout().lock();
     if serde_json::to_writer(&mut out, event).is_ok() {
         let _ = out.write_all(b"\n");

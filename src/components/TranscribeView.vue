@@ -3,40 +3,21 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { notify } from "../engine";
-import { addFiles, cancel, removeFile, start, transcription as t } from "../transcribe";
-import type { TranscribeStage } from "../types/protocol";
+import { fileName } from "../format";
+import { addFiles, closeProject, files, running, transcription as t } from "../transcribe";
 import ModelCard from "./ModelCard.vue";
-import SpeakerFileRow from "./SpeakerFileRow.vue";
-import TranscriptResult from "./TranscriptResult.vue";
+import ProjectFileRow from "./ProjectFileRow.vue";
+import TranscribeBar from "./TranscribeBar.vue";
+import TranscriptPreview from "./TranscriptPreview.vue";
 
-const STAGES: Record<TranscribeStage, string> = {
-  loadingModel: "Sprachmodell wird geladen",
-  reading: "Datei wird gelesen",
-  recognizing: "Sprache wird erkannt",
-  writing: "Transkript wird geschrieben",
-};
+const AUDIO = ["flac", "wav", "mp3", "ogg", "opus", "m4a", "aac"];
 
-const LANGUAGES = [
-  { value: "de", label: "Deutsch" },
-  { value: "en", label: "Englisch" },
-  { value: null, label: "Automatisch erkennen" },
-];
-
-const running = computed(() => t.phase === "running");
 const dragging = ref(false);
-const overall = computed(() => {
-  const files = Math.max(1, t.files.length);
-  const within = t.stage === "recognizing" ? t.fraction : t.stage === "writing" ? 1 : 0;
-  return Math.min(1, (t.file + within) / files);
-});
-const status = computed(() => {
-  const name = t.files[t.file]?.speaker;
-  const where = t.files.length > 1 && t.stage !== "loadingModel" && t.stage !== "writing";
-  return where ? `${STAGES[t.stage]}: ${name}` : STAGES[t.stage];
-});
+const project = computed(() => t.project);
+const speakers = computed(() => files.value.map((f) => f.speaker));
 
-function add(paths: string[]) {
-  const skipped = addFiles(paths);
+async function add(paths: string[]) {
+  const skipped = await addFiles(paths);
   if (skipped > 0) {
     notify(
       "error",
@@ -48,87 +29,62 @@ function add(paths: string[]) {
 }
 
 async function choose() {
-  const picked = await open({
-    multiple: true,
-    filters: [{ name: "Audio", extensions: ["flac", "wav", "mp3", "ogg", "opus", "m4a", "aac"] }],
-  });
-  if (picked) add(Array.isArray(picked) ? picked : [picked]);
+  const picked = await open({ multiple: true, filters: [{ name: "Audio", extensions: AUDIO }] });
+  if (picked) await add(Array.isArray(picked) ? picked : [picked]);
 }
 
 let unlisten: (() => void) | undefined;
 onMounted(async () => {
   unlisten = await getCurrentWebview().onDragDropEvent((event) => {
-    if (running.value) return;
     const kind = event.payload.type;
-    dragging.value = kind === "enter" || kind === "over";
-    if (kind === "drop") add(event.payload.paths);
+    dragging.value = !running.value && (kind === "enter" || kind === "over");
+    if (kind === "drop" && !running.value) void add(event.payload.paths);
   });
 });
 onBeforeUnmount(() => unlisten?.());
 </script>
 
 <template>
-  <section class="transcribe">
+  <section class="transcribe" :class="{ dragging }">
     <header class="head">
-      <h1>Transkribieren</h1>
-      <p>Eine Datei pro Person ergibt das beste Ergebnis. Der Dateiname wird zum Namen.</p>
+      <div>
+        <h1>Transkribieren</h1>
+        <p v-if="project">{{ fileName(project.folder) }}</p>
+        <p v-else>Eine Datei pro Person ergibt das beste Ergebnis.</p>
+      </div>
+      <button v-if="project && !running" class="secondary" @click="closeProject">
+        Neues Transkript
+      </button>
     </header>
 
     <ModelCard v-if="!t.model.ready" />
 
-    <TranscriptResult
-      v-if="t.phase === 'done' && t.result"
-      class="grow"
-      :result="t.result"
-      :speakers="t.files.map((f) => f.speaker)"
-    />
-
-    <div v-else class="panel glass grow" :class="{ dragging }">
-      <div v-if="t.files.length === 0" class="empty">
-        <strong>Audiodateien hierher ziehen</strong>
-        <span>Zum Beispiel die Spuren einer Aufnahme oder einer Craig-Session.</span>
-        <button class="secondary" @click="choose">Dateien auswählen</button>
-      </div>
-      <template v-else>
-        <div class="list">
-          <SpeakerFileRow
-            v-for="(file, i) in t.files"
-            :key="file.path"
-            v-model:speaker="file.speaker"
-            :path="file.path"
-            :locked="running"
-            :active="running && i === t.file"
-            @remove="removeFile(file.path)"
+    <button v-if="!project" class="drop glass" @click="choose">
+      <span class="icon" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30">
+          <path
+            d="M16 21V7m0 0-5.5 5.5M16 7l5.5 5.5M7 21v2.5A2.5 2.5 0 0 0 9.5 26h13a2.5 2.5 0 0 0 2.5-2.5V21"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
           />
-        </div>
-        <button v-if="!running" class="more secondary" @click="choose">Weitere Dateien</button>
-      </template>
-    </div>
+        </svg>
+      </span>
+      <strong>Audiodateien hierher ziehen</strong>
+      <span>oder klicken, um sie auszuwählen. Der Dateiname wird zum Namen der Person.</span>
+    </button>
 
-    <footer class="bar glass">
-      <template v-if="running">
-        <div class="progress">
-          <span class="status">{{ status }}</span>
-          <div class="track"><div class="fill" :style="{ width: `${overall * 100}%` }" /></div>
-        </div>
-        <button class="secondary" @click="cancel">Abbrechen</button>
-      </template>
-      <template v-else>
-        <label class="language">
-          Sprache
-          <select v-model="t.language">
-            <option v-for="l in LANGUAGES" :key="String(l.value)" :value="l.value">
-              {{ l.label }}
-            </option>
-          </select>
-        </label>
-        <span v-if="t.error" class="error">{{ t.error }}</span>
-        <span v-else class="spacer" />
-        <button class="primary" :disabled="t.files.length === 0 || !t.model.ready" @click="start">
-          {{ t.phase === "done" ? "Noch einmal" : "Transkribieren" }}
-        </button>
-      </template>
-    </footer>
+    <template v-else>
+      <div class="files glass">
+        <TransitionGroup name="row" tag="div" class="list">
+          <ProjectFileRow v-for="file in files" :key="file.id" :file="file" />
+        </TransitionGroup>
+      </div>
+      <TranscriptPreview class="grow" :lines="project.preview" :speakers="speakers" />
+      <TranscribeBar @add="choose" />
+    </template>
   </section>
 </template>
 
@@ -139,6 +95,13 @@ onBeforeUnmount(() => unlisten?.());
   margin: 0 auto;
   display: flex;
   flex-direction: column;
+  gap: var(--space-4);
+}
+
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
   gap: var(--space-4);
 }
 
@@ -154,118 +117,84 @@ onBeforeUnmount(() => unlisten?.());
   color: var(--text-2);
 }
 
-.grow {
-  flex: 1;
-  min-height: 0;
-}
-
-.panel {
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-3);
-  border-radius: var(--radius-xl);
-  transition: box-shadow var(--duration) var(--ease);
-}
-
-.panel.dragging {
-  box-shadow:
-    inset 0 0 0 2px var(--accent),
-    var(--shadow);
-}
-
-.list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.more {
-  align-self: flex-start;
-  margin: var(--space-3) var(--space-3) 0;
-}
-
-.empty {
+.drop {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  text-align: center;
+  border-radius: var(--radius-xl);
   color: var(--text-2);
+  text-align: center;
+  transition:
+    box-shadow var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
 }
 
-.empty strong {
+.drop strong {
   color: var(--text);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 600;
 }
 
-.empty button {
-  margin-top: var(--space-3);
+.drop:hover {
+  transform: translateY(-2px);
 }
 
-.bar {
+.icon {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  margin-bottom: var(--space-3);
+  border-radius: 20px;
+  color: white;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 75%, white), var(--accent));
+  box-shadow: 0 10px 24px -8px var(--accent);
+  transition: transform var(--duration) var(--ease);
+}
+
+.dragging .drop,
+.dragging .files {
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    var(--shadow);
+}
+
+.dragging .icon {
+  transform: translateY(-4px) scale(1.06);
+}
+
+.files {
   flex: none;
-  min-height: 68px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-3) var(--space-5);
+  max-height: 40%;
+  overflow-y: auto;
+  padding: var(--space-2);
   border-radius: var(--radius-xl);
 }
 
-.language {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-2);
-}
-
-select {
-  font: inherit;
-  color: var(--text);
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--glass-strong);
-  box-shadow: inset 0 0 0 1px var(--glass-edge);
-}
-
-.spacer {
-  flex: 1;
-}
-
-.error {
-  flex: 1;
-  color: var(--record);
-}
-
-.progress {
-  flex: 1;
+.list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
 
-.status {
-  color: var(--text-2);
+.grow {
+  flex: 1;
+  min-height: 0;
 }
 
-.track {
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: var(--meter-track);
-  overflow: hidden;
+.row-enter-active,
+.row-leave-active {
+  transition:
+    opacity 260ms var(--ease),
+    transform 260ms var(--ease);
 }
 
-.fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 300ms var(--ease);
+.row-enter-from,
+.row-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 </style>
