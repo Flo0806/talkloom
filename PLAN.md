@@ -39,9 +39,8 @@ Accept:
 - Sabotage probe: breaking one rule in each gate (a copy of a file, restored afterwards) makes
   `pnpm verify` exit non-zero.
 - Needs: Playwright WebKit download (~100 MB). If WebKit needs system packages, install them with
-  `sudo npx playwright install-deps webkit` in a Terminal-panel tab (sudo works there, not in the
-  sandboxed shell). Never type a password: if sudo asks for one, fall back to Chromium for this
-  run and note it here for Flo.
+  `sudo npx playwright install-deps webkit` - sudo only works in Flo's own terminal, not in any
+  shell Claude starts. Ask Flo, or fall back to Chromium for this run and note it here.
 
 ### [~] S1 - Fast and memory-safe recognition
 
