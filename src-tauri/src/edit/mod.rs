@@ -5,6 +5,8 @@ pub mod export;
 pub mod limiter;
 pub mod loudness;
 pub mod model;
+#[cfg(test)]
+mod model_props;
 pub mod peaks;
 pub mod player;
 pub mod render;

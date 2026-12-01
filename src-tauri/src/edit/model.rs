@@ -79,7 +79,7 @@ pub enum EditCommand {
         at_ms: u64,
         track: Option<u32>,
     },
-    /// Moves one clip; it covers what lies under its new place, like laying a tape over another.
+    /// Moves one clip; clips in its way are pushed along in order, never covered or cut.
     #[serde(rename_all = "camelCase")]
     MoveClip {
         track: u32,
@@ -187,7 +187,7 @@ impl EditModel {
                 end_ms: length,
             }]) {
                 let end = cut.start_ms.min(length);
-                if end > at {
+                if end >= at + MIN_CLIP_MS {
                     pieces.push((at, end, position));
                     position += end - at;
                 }
@@ -249,7 +249,7 @@ impl EditModel {
             EditCommand::Split { at_ms, track } => {
                 let tracks: Vec<u32> = track.iter().copied().collect();
                 for index in self.targets(&tracks) {
-                    self.split(index, *at_ms);
+                    self.split(index, *at_ms, MIN_CLIP_MS);
                 }
             }
             EditCommand::MoveClip {
@@ -366,22 +366,25 @@ impl EditModel {
         }
     }
 
-    /// Removes the timeline stretch `start..end` from a track's clips.
+    /// Removes the timeline stretch `start..end` from a track's clips. A sliver shorter than a
+    /// clip may be goes with it: it could neither be seen nor grabbed, only heard as a click.
     fn cut(&mut self, index: usize, start: u64, end: u64) {
-        self.split(index, start);
-        self.split(index, end);
+        self.split(index, start, 0);
+        self.split(index, end, 0);
         self.tracks[index]
             .clips
-            .retain(|c| c.end_ms() <= start || c.position_ms >= end);
+            .retain(|c| (c.end_ms() <= start || c.position_ms >= end) && c.len() >= MIN_CLIP_MS);
     }
 
-    /// Splits the clip that `at` falls inside of; nothing happens at an edge or in a gap.
-    fn split(&mut self, index: usize, at: u64) {
-        let Some(position) = self.tracks[index]
-            .clips
-            .iter()
-            .position(|c| c.position_ms < at && at < c.end_ms())
-        else {
+    /// Splits the clip that `at` falls inside of, if both pieces get at least `min`; nothing
+    /// happens at an edge (or that close to one) or in a gap.
+    fn split(&mut self, index: usize, at: u64, min: u64) {
+        let Some(position) = self.tracks[index].clips.iter().position(|c| {
+            c.position_ms < at
+                && at < c.end_ms()
+                && at - c.position_ms >= min
+                && c.end_ms() - at >= min
+        }) else {
             return;
         };
         let id = self.new_clip_id();
@@ -532,6 +535,23 @@ mod tests {
             close_gap,
             tracks: Vec::new(),
         }
+    }
+
+    #[test]
+    fn no_split_or_cut_leaves_a_sliver() {
+        let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 30,
+            track: None,
+        });
+        m.apply(&EditCommand::Split {
+            at_ms: 9_980,
+            track: None,
+        });
+        assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+        // Removing all but 20 ms at the end takes the 20 ms along.
+        m.apply(&remove(0, 9_980, true));
+        assert!(m.tracks[0].clips.is_empty());
     }
 
     #[test]

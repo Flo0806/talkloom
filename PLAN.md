@@ -111,7 +111,7 @@ Result:
   deselecting, five problem messages, the missing-file row. Sabotage: heads not following and
   no Ctrl+A each fail.
 
-### [ ] G2 - Edit model holds its promises for any sequence of edits
+### [x] G2 - Edit model holds its promises for any sequence of edits
 
 `proptest` over random command sequences (split, remove with and without closing the gap, move
 clip, move track, trim, delete clip, undo, redo) on random tracks.
@@ -124,6 +124,16 @@ Accept, after every step of every sequence:
 - undo after any command restores the model exactly; redo restores the edited one
 - moving or trimming never removes audio from other clips (sum of clip lengths of the other
   clips is unchanged)
+
+Result: `edit/model_props.rs`, 2000 random sequences of up to 40 steps on 1 to 4 tracks; times
+anywhere or within 120 ms of a clip edge (where the rules have their corners). Checked after every
+step: order and no overlap, source inside the file, minimum length, unique clip ids, undo and redo
+against an own record, move/trim/move-track change nothing the other clips play (stronger than the
+sum: every other clip keeps its exact source range). It found one real case at once: a split or
+cut within 50 ms of an edge left a sliver of 1 ms. Now a split that close does nothing (like at an
+edge) and a cut takes slivers along; the old cut list conversion does the same. Sabotage, each
+caught: no push to the right, slivers kept, broken redo, trim past the file end, a move that
+shortens the neighbour. The failing seed stays in `proptest-regressions/`.
 
 ### [ ] G3 - Renderer and export at full size
 

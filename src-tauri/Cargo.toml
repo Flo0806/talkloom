@@ -48,6 +48,9 @@ lto = true
 opt-level = 2
 debug = false
 
+[dev-dependencies]
+proptest = "1.12.0"
+
 # Full debug info made the build directory 17 GB and saturated the disk on every rebuild.
 # opt-level 1: generic library code (resampling, decoding) is compiled in this crate, and
 # unoptimised it took 6 s instead of a fraction for 5 min of audio.
