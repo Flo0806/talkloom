@@ -12,7 +12,7 @@ use super::{
 use crate::media::{AudioError, Reader, Resampler};
 
 /// Long enough to hide the click of a cut, short enough not to be heard as a fade.
-const FADE_MS: u64 = 10;
+pub(crate) const FADE_MS: u64 = 10;
 pub const CHANNELS: usize = 2;
 
 /// One file, decoded and converted to the output rate on demand.

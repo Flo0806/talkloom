@@ -135,7 +135,7 @@ edge) and a cut takes slivers along; the old cut list conversion does the same. 
 caught: no push to the right, slivers kept, broken redo, trim past the file end, a move that
 shortens the neighbour. The failing seed stays in `proptest-regressions/`.
 
-### [ ] G3 - Renderer and export at full size
+### [x] G3 - Renderer and export at full size
 
 - Render a 6-track edit with 200 clips (split, moved, trimmed, gaps) and compare against a
   reference built sample by sample from the source files: identical apart from the fades.
@@ -143,6 +143,16 @@ shortens the neighbour. The failing seed stays in `proptest-regressions/`.
 
 Accept: reference comparison passes; export of the excerpt below 10 s on Flo's machine; peak memory
 of a 3 h track export below 500 MB (`/usr/bin/time -v`).
+
+Result:
+- `edit/render_reference.rs`: six 60 s noise files, random edits (splits, removes with and
+  without gap, moves, trims, track moves) until 200 clips, three seeds; the render matches the
+  reference built from the decoded files **bit for bit** outside the 10 ms fades, also after a
+  seek. Sabotage: reading one frame late after 2 s fails at once.
+- Export via the release binary (`talkloom --export`, new headless mode), measured while the E2E
+  flaky hunt ran on two workers: Craig excerpt, 6 tracks x 5 min, 20 cuts -> 4:30 of audio:
+  FLAC 1.7 s, WAV 1.3 s, 53 MB peak. One 2:55 h track: 45 s, 52 MB peak. The mix of all six
+  2:55 h tracks: 60 s, 53 MB peak. Memory does not grow with length.
 
 ### [ ] G4 - Frontend logic tests (Vitest)
 

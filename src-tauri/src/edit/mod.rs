@@ -10,3 +10,5 @@ mod model_props;
 pub mod peaks;
 pub mod player;
 pub mod render;
+#[cfg(test)]
+mod render_reference;
