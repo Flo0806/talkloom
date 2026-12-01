@@ -25,8 +25,25 @@ export const editor = reactive({
   zoom: null as number | null,
 });
 
-/** Waveform bytes per track id (one per 10 ms of file time). */
-export const peaks = shallowReactive(new Map<number, Uint8Array>());
+/**
+ * Waveforms per track id at falling resolutions: level 0 has one value per 10 ms of file time,
+ * level k the loudest of 2^k of them. Drawing picks the level that fits the zoom, so a pixel
+ * never has to look at more than a couple of values, however long the track.
+ */
+export const peaks = shallowReactive(new Map<number, Uint8Array[]>());
+
+function levels(base: Uint8Array): Uint8Array[] {
+  const out = [base];
+  for (let level = base; level.length > 1;) {
+    const next = new Uint8Array(Math.ceil(level.length / 2));
+    for (let i = 0; i < next.length; i++) {
+      next[i] = Math.max(level[2 * i]!, level[2 * i + 1] ?? 0);
+    }
+    out.push(next);
+    level = next;
+  }
+  return out;
+}
 
 export const length = computed(() => editor.edit?.lengthMs ?? 0);
 
@@ -131,7 +148,7 @@ async function fetchPeaks(snapshot: EditSnapshot) {
   for (const track of snapshot.tracks) {
     if (track.peaks && !peaks.has(track.id)) {
       const bytes = await invoke<ArrayBuffer>("edit_peaks", { track: track.id });
-      peaks.set(track.id, new Uint8Array(bytes));
+      peaks.set(track.id, levels(new Uint8Array(bytes)));
     }
   }
   for (const id of peaks.keys()) {

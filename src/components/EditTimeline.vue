@@ -60,8 +60,17 @@ const msAt = (clientX: number) => {
   return Math.max(0, (clientX - box.left + scrollLeft.value) / pxPerMs.value);
 };
 
-function css(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** Theme colours, read once and again when the theme changes: reading styles is slow. */
+const palette = { accent: "", quiet: "", line: "", text: "" };
+function readPalette() {
+  const style = getComputedStyle(document.documentElement);
+  const read = (name: string) => style.getPropertyValue(name).trim();
+  Object.assign(palette, {
+    accent: read("--accent"),
+    quiet: read("--text-3"),
+    line: read("--meter-track"),
+    text: read("--text"),
+  });
 }
 
 // The preview is computed by the same Rust code as the drop, so both always agree. Only the
@@ -100,10 +109,13 @@ function draw() {
   if (!c) return;
   const ratio = window.devicePixelRatio || 1;
   const width = viewWidth.value;
-  c.width = width * ratio;
-  c.height = height.value * ratio;
-  c.style.width = `${width}px`;
-  c.style.height = `${height.value}px`;
+  // Resizing a canvas reallocates it; only when the size really changed.
+  if (c.width !== Math.round(width * ratio) || c.height !== Math.round(height.value * ratio)) {
+    c.width = Math.round(width * ratio);
+    c.height = Math.round(height.value * ratio);
+    c.style.width = `${width}px`;
+    c.style.height = `${height.value}px`;
+  }
   const g = c.getContext("2d")!;
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   g.clearRect(0, 0, width, height.value);
@@ -111,7 +123,7 @@ function draw() {
 
   // Ruler.
   const step = STEPS.find((s) => s * zoom.value >= 90) ?? 3600;
-  g.fillStyle = css("--text-3");
+  g.fillStyle = palette.quiet;
   g.font = "11px Inter Variable, system-ui, sans-serif";
   const first = Math.floor(left / pxPerMs.value / 1000 / step) * step;
   for (let s = first; ; s += step) {
@@ -121,14 +133,19 @@ function draw() {
     g.fillText(formatDuration(s * 1000), x + 4, RULER - 12);
   }
 
-  const accent = css("--accent");
-  const quiet = css("--text-3");
+  const { accent, quiet } = palette;
   const chosen = editor.clip;
+  // The waveform level where one pixel covers one or two values.
+  const valuesPerPx = PEAKS_PER_MS / pxPerMs.value;
+  const level = Math.max(0, Math.floor(Math.log2(Math.max(1, valuesPerPx))));
+  const scale = 2 ** level;
   drawn.value.forEach((track, lane) => {
     const top = RULER + lane * LANE;
-    g.fillStyle = css("--meter-track");
+    g.fillStyle = palette.line;
     g.fillRect(0, top + LANE - 1, width, 1);
-    const values = peaks.get(track.id);
+    const all = peaks.get(track.id);
+    const values = all?.[Math.min(level, all.length - 1)];
+    const step = all ? 2 ** Math.min(level, all.length - 1) : scale;
     const color = track.audible ? accent : quiet;
     for (const clip of track.clips) {
       const x0 = toX(clip.positionMs) - left;
@@ -151,28 +168,31 @@ function draw() {
       g.fillRect(x0, y, w + 1, HEADER);
       g.globalAlpha = 1;
       if (w > 40) {
-        g.fillStyle = css("--text");
+        g.fillStyle = palette.text;
         g.font = "600 11px Inter Variable, system-ui, sans-serif";
         g.fillText(track.name, Math.max(x0, 0) + 8, y + 13, w - 14);
       }
       if (values) {
-        g.fillStyle = color;
         const middle = y + HEADER + (h - HEADER) / 2;
         const half = (h - HEADER) / 2 - 3;
         const from = Math.max(0, Math.floor(x0));
         const to = Math.min(width, Math.ceil(x1));
+        // One path for all bars: far cheaper than a fill per pixel.
+        g.beginPath();
         for (let x = from; x < to; x++) {
           const inClip = (x - x0) / pxPerMs.value;
-          const a = Math.floor((clip.sourceStartMs + inClip) * PEAKS_PER_MS);
+          const a = Math.floor(((clip.sourceStartMs + inClip) * PEAKS_PER_MS) / step);
           const b = Math.max(
             a + 1,
-            Math.ceil((clip.sourceStartMs + inClip + 1 / pxPerMs.value) * PEAKS_PER_MS),
+            Math.ceil(((clip.sourceStartMs + inClip + 1 / pxPerMs.value) * PEAKS_PER_MS) / step),
           );
           let peak = 0;
           for (let i = a; i < b && i < values.length; i++) peak = Math.max(peak, values[i]!);
           const bar = Math.max(1, (peak / 255) * half);
-          g.fillRect(x, middle - bar, 1, bar * 2);
+          g.rect(x, middle - bar, 1, bar * 2);
         }
+        g.fillStyle = color;
+        g.fill();
       }
       g.restore();
       if (isChosen) {
@@ -505,6 +525,29 @@ function wheel(event: WheelEvent) {
   });
 }
 
+// Rust reports the position 30 times a second; in between the playhead keeps moving with the
+// display, so it glides instead of stepping.
+const headMs = ref(0);
+let anchor = { ms: 0, at: 0 };
+let glide = 0;
+function follow() {
+  headMs.value = Math.min(length.value, anchor.ms + (performance.now() - anchor.at));
+  glide = requestAnimationFrame(follow);
+}
+watch(
+  () => [editor.positionMs, editor.playing] as const,
+  ([ms, playing]) => {
+    anchor = { ms, at: performance.now() };
+    headMs.value = ms;
+    if (playing && !glide) glide = requestAnimationFrame(follow);
+    if (!playing && glide) {
+      cancelAnimationFrame(glide);
+      glide = 0;
+    }
+  },
+  { immediate: true },
+);
+
 // The playhead stays in view while playing.
 watch(
   () => editor.positionMs,
@@ -516,23 +559,39 @@ watch(
   },
 );
 
-const redraw = () => requestAnimationFrame(draw);
+// Many changes in one frame (scroll, preview, playhead) still draw once.
+let frame = 0;
+function redraw() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    draw();
+  });
+}
+// Every change arrives as a new object, so a shallow watch sees it without walking all clips.
 watch(
   [() => editor.edit, () => editor.clip, preview, zoom, () => peaks.size, viewWidth, scrollLeft],
   redraw,
-  { deep: true },
 );
+
+function themeChanged() {
+  readPalette();
+  redraw();
+}
 
 let observer: ResizeObserver | undefined;
 const themes = window.matchMedia("(prefers-color-scheme: dark)");
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => (viewWidth.value = entry!.contentRect.width));
   observer.observe(scroller.value!);
-  themes.addEventListener("change", redraw);
+  themes.addEventListener("change", themeChanged);
+  themeChanged();
 });
 onBeforeUnmount(() => {
   observer?.disconnect();
-  themes.removeEventListener("change", redraw);
+  themes.removeEventListener("change", themeChanged);
+  cancelAnimationFrame(frame);
+  cancelAnimationFrame(glide);
 });
 </script>
 
@@ -585,7 +644,7 @@ onBeforeUnmount(() => {
             }"
           />
         </template>
-        <div class="playhead" :style="{ left: `${toX(editor.positionMs)}px` }" />
+        <div class="playhead" :style="{ transform: `translateX(${toX(headMs)}px)` }" />
       </div>
     </div>
   </div>
@@ -646,8 +705,10 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   bottom: 0;
+  left: 0;
   width: 2px;
   margin-left: -1px;
+  will-change: transform;
   background: var(--record);
   border-radius: 1px;
   pointer-events: none;
