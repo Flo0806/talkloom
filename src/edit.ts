@@ -161,3 +161,14 @@ export async function connectEditor() {
   const snapshot = await invoke<EditSnapshot | null>("edit_get");
   if (snapshot) onEdit(snapshot);
 }
+
+/** Shift-click on a track head: takes the track out of the marked stretch or adds it. */
+export function toggleTrackInSelection(id: number) {
+  const s = editor.selection;
+  const all = editor.edit?.tracks.map((t) => t.id) ?? [];
+  if (!s) return;
+  const current = s.tracks.length ? s.tracks : all;
+  const next = current.includes(id) ? current.filter((t) => t !== id) : [...current, id];
+  if (next.length === 0) return;
+  s.tracks = next.length === all.length ? [] : next;
+}

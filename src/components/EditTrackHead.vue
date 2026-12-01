@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { command } from "../edit";
+import { command, toggleTrackInSelection } from "../edit";
 import type { EditTrack } from "../types/protocol";
 import MenuButton from "./MenuButton.vue";
 
@@ -26,7 +26,12 @@ const items = [
 </script>
 
 <template>
-  <div class="head" :class="{ silent: !track.audible }">
+  <div
+    class="head"
+    :class="{ silent: !track.audible }"
+    title="Umschalt-Klick: Spur in die Markierung nehmen oder herausnehmen"
+    @click.shift="toggleTrackInSelection(track.id)"
+  >
     <div class="top">
       <span class="name" :title="track.path">{{ track.name }}</span>
       <MenuButton :items="items" label="Optionen für diese Spur" />

@@ -8,10 +8,15 @@ import StatusRing from "./StatusRing.vue";
 
 const RULER = 30;
 const LANE = 76;
-const CLIP_INSET = 6;
+const INSET = 5;
+/** The strip at the top of a clip that moves it, like a region's name bar in GarageBand. */
+const HEADER = 18;
+/** How close to a clip's edge the pointer trims instead of selecting. */
+const EDGE_PX = 7;
 const MAX_ZOOM = 400;
 const SNAP_PX = 8;
 const PEAKS_PER_MS = 0.1;
+const MIN_CLIP_MS = 50;
 
 const scroller = ref<HTMLElement>();
 const canvas = ref<HTMLCanvasElement>();
@@ -25,12 +30,17 @@ const fitZoom = computed(() =>
 );
 const zoom = computed(() => Math.min(MAX_ZOOM, Math.max(fitZoom.value, editor.zoom ?? 0)));
 const pxPerMs = computed(() => zoom.value / 1000);
-// Room after the end, so a clip can be moved past it.
-const totalWidth = computed(() => Math.max(viewWidth.value, length.value * pxPerMs.value + 200));
+// Room after the end, so a clip can be moved or stretched past it.
+const totalWidth = computed(() => Math.max(viewWidth.value, length.value * pxPerMs.value + 240));
 const height = computed(() => RULER + LANE * tracks.value.length);
 
-/** A clip or track being dragged, shown at its new place until it is dropped. */
-const drag = ref<{ track: number; clip: number | null; deltaMs: number } | null>(null);
+type Drag =
+  | { kind: "move"; track: number; clip: number | null; deltaMs: number }
+  | { kind: "trim"; track: number; clip: number; edge: "start" | "end"; atMs: number };
+
+/** A clip being moved or trimmed, drawn at its new place until it is let go. */
+const drag = ref<Drag | null>(null);
+const cursor = ref("default");
 
 const toX = (ms: number) => ms * pxPerMs.value;
 const msAt = (clientX: number) => {
@@ -42,26 +52,32 @@ function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-function shown(track: EditTrack, clip: Clip): number {
+/** A clip as it should be drawn now, with a running drag applied. */
+function shown(track: EditTrack, clip: Clip): Clip {
   const d = drag.value;
-  const moved = d && d.track === track.id && (d.clip === null || d.clip === clip.id);
-  return clip.positionMs + (moved ? d.deltaMs : 0);
+  if (!d || d.track !== track.id) return clip;
+  if (d.kind === "move" && (d.clip === null || d.clip === clip.id)) {
+    return { ...clip, positionMs: clip.positionMs + d.deltaMs };
+  }
+  if (d.kind === "trim" && d.clip === clip.id) return trimmed(track, clip, d.edge, d.atMs);
+  return clip;
+}
+
+/** Mirrors the trim rules of the edit model, so the preview matches the result. */
+function trimmed(track: EditTrack, clip: Clip, edge: "start" | "end", atMs: number): Clip {
+  const end = clip.positionMs + clipLength(clip);
+  if (edge === "start") {
+    const earliest = Math.max(0, clip.positionMs - clip.sourceStartMs);
+    const at = Math.min(Math.max(atMs, earliest), end - MIN_CLIP_MS);
+    return { ...clip, positionMs: at, sourceStartMs: clip.sourceStartMs + at - clip.positionMs };
+  }
+  const latest = clip.positionMs + (track.lengthMs - clip.sourceStartMs);
+  const at = Math.max(Math.min(atMs, latest), clip.positionMs + MIN_CLIP_MS);
+  return { ...clip, sourceEndMs: clip.sourceStartMs + (at - clip.positionMs) };
 }
 
 /** Ruler steps that keep labels at least 90 px apart. */
 const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
-
-function roundRect(
-  g: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  g.beginPath();
-  g.roundRect(x, y, Math.max(1, w), h, Math.min(r, w / 2));
-}
 
 function draw() {
   const c = canvas.value;
@@ -98,48 +114,76 @@ function draw() {
     g.fillRect(0, top + LANE - 1, width, 1);
     const values = peaks.get(track.id);
     const color = track.audible ? accent : quiet;
-    for (const clip of track.clips) {
-      const x0 = toX(shown(track, clip)) - left;
+    for (const original of track.clips) {
+      const clip = shown(track, original);
+      const x0 = toX(clip.positionMs) - left;
       const x1 = x0 + toX(clipLength(clip));
       if (x1 < 0 || x0 > width) continue;
-      const y = top + CLIP_INSET;
-      const h = LANE - CLIP_INSET * 2;
+      const y = top + INSET;
+      const h = LANE - INSET * 2;
+      const w = Math.max(2, x1 - x0 - 1);
       const isChosen = chosen?.track === track.id && chosen.clip === clip.id;
-      // The clip body, then its waveform.
+
+      // Body, header strip with the name, waveform.
+      g.save();
+      g.beginPath();
+      g.roundRect(x0 + 0.5, y, w, h, Math.min(8, w / 2));
+      g.clip();
       g.fillStyle = color;
-      g.globalAlpha = isChosen ? 0.22 : 0.1;
-      roundRect(g, x0 + 0.5, y, x1 - x0 - 1, h, 8);
-      g.fill();
+      g.globalAlpha = isChosen ? 0.2 : 0.1;
+      g.fillRect(x0, y, w + 1, h);
+      g.globalAlpha = isChosen ? 0.55 : 0.32;
+      g.fillRect(x0, y, w + 1, HEADER);
       g.globalAlpha = 1;
+      if (w > 40) {
+        g.fillStyle = css("--text");
+        g.font = "600 11px Inter Variable, system-ui, sans-serif";
+        g.fillText(track.name, Math.max(x0, 0) + 8, y + 13, w - 14);
+      }
+      if (values) {
+        g.fillStyle = color;
+        const middle = y + HEADER + (h - HEADER) / 2;
+        const half = (h - HEADER) / 2 - 3;
+        const from = Math.max(0, Math.floor(x0));
+        const to = Math.min(width, Math.ceil(x1));
+        for (let x = from; x < to; x++) {
+          const inClip = (x - x0) / pxPerMs.value;
+          const a = Math.floor((clip.sourceStartMs + inClip) * PEAKS_PER_MS);
+          const b = Math.max(
+            a + 1,
+            Math.ceil((clip.sourceStartMs + inClip + 1 / pxPerMs.value) * PEAKS_PER_MS),
+          );
+          let peak = 0;
+          for (let i = a; i < b && i < values.length; i++) peak = Math.max(peak, values[i]!);
+          const bar = Math.max(1, (peak / 255) * half);
+          g.fillRect(x, middle - bar, 1, bar * 2);
+        }
+      }
+      g.restore();
       if (isChosen) {
         g.strokeStyle = color;
         g.lineWidth = 2;
+        g.beginPath();
+        g.roundRect(x0 + 0.5, y, w, h, Math.min(8, w / 2));
         g.stroke();
-      }
-      if (!values) continue;
-      g.fillStyle = color;
-      const middle = y + h / 2;
-      const half = h / 2 - 4;
-      const from = Math.max(0, Math.floor(x0));
-      const to = Math.min(width, Math.ceil(x1));
-      for (let x = from; x < to; x++) {
-        const inClip = (x - x0) / pxPerMs.value;
-        const a = Math.floor((clip.sourceStartMs + inClip) * PEAKS_PER_MS);
-        const b = Math.max(
-          a + 1,
-          Math.ceil((clip.sourceStartMs + inClip + 1 / pxPerMs.value) * PEAKS_PER_MS),
-        );
-        let peak = 0;
-        for (let i = a; i < b && i < values.length; i++) peak = Math.max(peak, values[i]!);
-        const bar = Math.max(1, (peak / 255) * half);
-        g.fillRect(x, middle - bar, 1, bar * 2);
       }
     }
   });
 }
 
-/** Snaps a clip start to the playhead, zero or another clip's edge when close. */
-function snap(startMs: number, lengthMs: number, track: number, clip: number | null): number {
+/** Snaps a time to the playhead, zero or a clip edge nearby, leaving out the clip(s) in hand. */
+function snapTime(ms: number, track: number, clip: number | null): number {
+  const range = SNAP_PX / pxPerMs.value;
+  let best = ms;
+  let distance = range;
+  for (const p of snapPoints(track, clip)) {
+    const d = Math.abs(p - ms);
+    if (d < distance) [best, distance] = [p, d];
+  }
+  return Math.max(0, best);
+}
+
+function snapPoints(track: number, clip: number | null): number[] {
   const points = [0, editor.positionMs];
   for (const t of tracks.value) {
     for (const c of t.clips) {
@@ -147,55 +191,122 @@ function snap(startMs: number, lengthMs: number, track: number, clip: number | n
       points.push(c.positionMs, c.positionMs + clipLength(c));
     }
   }
-  const range = SNAP_PX / pxPerMs.value;
-  let best = startMs;
-  let distance = range;
-  for (const p of points) {
-    for (const candidate of [p, p - lengthMs]) {
-      const d = Math.abs(candidate - startMs);
-      if (d < distance) [best, distance] = [candidate, d];
-    }
-  }
-  return Math.max(0, best);
+  return points;
 }
+
+/** Snaps a moved block by whichever of its two ends is closer to something. */
+function snapBlock(start: number, span: number, track: number, clip: number | null): number {
+  const byStart = snapTime(start, track, clip);
+  const byEnd = snapTime(start + span, track, clip) - span;
+  return Math.max(0, Math.abs(byStart - start) <= Math.abs(byEnd - start) ? byStart : byEnd);
+}
+
+type Zone =
+  | { kind: "ruler" }
+  | { kind: "empty"; lane: number }
+  | { kind: "header" | "body"; lane: number; track: EditTrack; clip: Clip }
+  | { kind: "edge"; lane: number; track: EditTrack; clip: Clip; edge: "start" | "end" };
+
+function zoneAt(event: PointerEvent): Zone {
+  const box = scroller.value!.getBoundingClientRect();
+  const y = event.clientY - box.top;
+  if (y < RULER) return { kind: "ruler" };
+  const lane = Math.min(tracks.value.length - 1, Math.floor((y - RULER) / LANE));
+  const track = tracks.value[lane];
+  if (!track) return { kind: "ruler" };
+  const ms = msAt(event.clientX);
+  const edge = EDGE_PX / pxPerMs.value;
+  for (const clip of track.clips) {
+    const end = clip.positionMs + clipLength(clip);
+    if (ms < clip.positionMs - edge || ms > end + edge) continue;
+    if (Math.abs(ms - clip.positionMs) <= edge)
+      return { kind: "edge", lane, track, clip, edge: "start" };
+    if (Math.abs(ms - end) <= edge) return { kind: "edge", lane, track, clip, edge: "end" };
+    const inLane = y - RULER - lane * LANE;
+    return { kind: inLane < INSET + HEADER ? "header" : "body", lane, track, clip };
+  }
+  return { kind: "empty", lane };
+}
+
+const CURSORS: Record<Zone["kind"], string> = {
+  ruler: "text",
+  empty: "text",
+  body: "text",
+  header: "grab",
+  edge: "ew-resize",
+};
 
 type Gesture =
-  | { kind: "range"; fromMs: number; x: number }
-  | { kind: "clip"; track: EditTrack; clip: Clip; whole: boolean; fromMs: number; x: number };
+  | {
+      kind: "range";
+      fromMs: number;
+      fromLane: number | null;
+      x: number;
+      clip: { track: EditTrack; clip: Clip } | null;
+    }
+  | { kind: "move"; track: EditTrack; clip: Clip; whole: boolean; fromMs: number; x: number }
+  | { kind: "trim"; track: EditTrack; clip: Clip; edge: "start" | "end"; x: number };
 
 let gesture: Gesture | null = null;
-
-function hit(event: PointerEvent): { track: EditTrack; clip: Clip } | null {
-  const box = scroller.value!.getBoundingClientRect();
-  const y = event.clientY - box.top - RULER;
-  if (y < 0) return null;
-  const track = tracks.value[Math.floor(y / LANE)];
-  if (!track) return null;
-  const ms = msAt(event.clientX);
-  const clip = track.clips.find((c) => c.positionMs <= ms && ms < c.positionMs + clipLength(c));
-  return clip ? { track, clip } : null;
-}
 
 function down(event: PointerEvent) {
   if (event.button !== 0) return;
   (event.target as HTMLElement).setPointerCapture(event.pointerId);
+  const zone = zoneAt(event);
   const ms = msAt(event.clientX);
-  const found = hit(event);
-  gesture = found
-    ? { kind: "clip", ...found, whole: event.shiftKey, fromMs: ms, x: event.clientX }
-    : { kind: "range", fromMs: ms, x: event.clientX };
+  const x = event.clientX;
+  if (zone.kind === "header") {
+    gesture = {
+      kind: "move",
+      track: zone.track,
+      clip: zone.clip,
+      whole: event.shiftKey,
+      fromMs: ms,
+      x,
+    };
+  } else if (zone.kind === "edge") {
+    gesture = { kind: "trim", track: zone.track, clip: zone.clip, edge: zone.edge, x };
+  } else {
+    const lane = zone.kind === "ruler" ? null : zone.lane;
+    const clip = zone.kind === "body" ? { track: zone.track, clip: zone.clip } : null;
+    gesture = { kind: "range", fromMs: ms, fromLane: lane, x, clip };
+  }
 }
 
 function move(event: PointerEvent) {
-  if (!gesture || Math.abs(event.clientX - gesture.x) < 3) return;
+  if (!gesture) {
+    cursor.value = CURSORS[zoneAt(event).kind];
+    return;
+  }
+  if (Math.abs(event.clientX - gesture.x) < 3) return;
   const ms = msAt(event.clientX);
   if (gesture.kind === "range") {
     const at = Math.min(ms, length.value);
+    const zone = zoneAt(event);
+    const lane = zone.kind === "ruler" ? null : zone.lane;
+    // From the ruler: all tracks. In the lanes: exactly the tracks swept over.
+    let ids: number[] = [];
+    if (gesture.fromLane !== null && lane !== null) {
+      const [a, b] = [Math.min(gesture.fromLane, lane), Math.max(gesture.fromLane, lane)];
+      ids = tracks.value.slice(a, b + 1).map((t) => t.id);
+      if (ids.length === tracks.value.length) ids = [];
+    }
     selectRange({
       startMs: Math.min(gesture.fromMs, at),
       endMs: Math.max(gesture.fromMs, at),
-      tracks: [],
+      tracks: ids,
     });
+    return;
+  }
+  if (gesture.kind === "trim") {
+    const at = snapTime(ms, gesture.track.id, gesture.clip.id);
+    drag.value = {
+      kind: "trim",
+      track: gesture.track.id,
+      clip: gesture.clip.id,
+      edge: gesture.edge,
+      atMs: at,
+    };
     return;
   }
   const { track, clip, whole } = gesture;
@@ -203,25 +314,41 @@ function move(event: PointerEvent) {
   const span = whole
     ? Math.max(...track.clips.map((c) => c.positionMs + clipLength(c))) - anchor
     : clipLength(clip);
-  const start = snap(anchor + ms - gesture.fromMs, span, track.id, whole ? null : clip.id);
-  drag.value = { track: track.id, clip: whole ? null : clip.id, deltaMs: start - anchor };
+  const start = snapBlock(anchor + ms - gesture.fromMs, span, track.id, whole ? null : clip.id);
+  drag.value = {
+    kind: "move",
+    track: track.id,
+    clip: whole ? null : clip.id,
+    deltaMs: start - anchor,
+  };
 }
 
 function up(event: PointerEvent) {
   const g = gesture;
   gesture = null;
-  if (!g) return;
-  const moved = Math.abs(event.clientX - g.x) >= 3;
   const d = drag.value;
   drag.value = null;
+  if (!g) return;
+  const moved = Math.abs(event.clientX - g.x) >= 3;
   if (!moved) {
-    // A click: choose the clip (or nothing) and put the playhead there.
-    selectClip(g.kind === "clip" ? { track: g.track.id, clip: g.clip.id } : null);
-    if (g.kind === "range") selectRange(null);
-    seek(g.fromMs);
+    // A click: choose the clip under the pointer (or nothing) and put the playhead there.
+    const hit = g.kind === "range" ? g.clip : { track: g.track, clip: g.clip };
+    selectRange(null);
+    selectClip(hit ? { track: hit.track.id, clip: hit.clip.id } : null);
+    seek(msAt(event.clientX));
     return;
   }
-  if (g.kind === "clip" && d && Math.round(d.deltaMs) !== 0) {
+  if (g.kind === "trim" && d?.kind === "trim") {
+    selectClip({ track: g.track.id, clip: g.clip.id });
+    void command({
+      type: "trimClip",
+      track: d.track,
+      clip: d.clip,
+      edge: d.edge,
+      atMs: Math.round(d.atMs),
+    });
+  }
+  if (g.kind === "move" && d?.kind === "move" && Math.round(d.deltaMs) !== 0) {
     selectClip({ track: g.track.id, clip: g.clip.id });
     void command(
       d.clip === null
@@ -235,6 +362,21 @@ function up(event: PointerEvent) {
     );
   }
 }
+
+/** Where the marked stretch is drawn: only on its tracks. */
+const selectionBands = computed(() => {
+  const s = editor.selection;
+  if (!s) return [];
+  const all = s.tracks.length === 0;
+  return tracks.value
+    .map((t, lane) => ({ t, lane }))
+    .filter(({ t }) => all || s.tracks.includes(t.id))
+    .map(({ lane }) => ({
+      lane,
+      top: all && lane === 0 ? 0 : RULER + lane * LANE,
+      height: all && lane === 0 ? RULER + LANE : LANE,
+    }));
+});
 
 /** Ctrl/Cmd + wheel zooms around the pointer; the wheel alone scrolls. */
 function wheel(event: WheelEvent) {
@@ -306,31 +448,31 @@ onBeforeUnmount(() => {
     >
       <div
         class="content"
-        :class="{ dragging: drag }"
-        :style="{ width: `${totalWidth}px`, height: `${height}px` }"
+        :style="{
+          width: `${totalWidth}px`,
+          height: `${height}px`,
+          cursor: drag?.kind === 'move' ? 'grabbing' : cursor,
+        }"
         @pointerdown="down"
         @pointermove="move"
         @pointerup="up"
+        @pointerleave="cursor = 'default'"
       >
         <canvas ref="canvas" class="wave" />
-        <div
-          class="ruler"
-          :style="{ height: `${RULER}px` }"
-          title="Ziehen markiert einen Bereich"
-        />
-        <div
-          v-if="editor.selection"
-          class="selection"
-          :style="{
-            left: `${toX(editor.selection.startMs)}px`,
-            width: `${toX(editor.selection.endMs - editor.selection.startMs)}px`,
-          }"
-        />
-        <div
-          class="playhead"
-          :class="{ playing: editor.playing }"
-          :style="{ left: `${toX(editor.positionMs)}px` }"
-        />
+        <template v-if="editor.selection">
+          <div
+            v-for="band in selectionBands"
+            :key="band.lane"
+            class="selection"
+            :style="{
+              left: `${toX(editor.selection.startMs)}px`,
+              width: `${toX(editor.selection.endMs - editor.selection.startMs)}px`,
+              top: `${band.top}px`,
+              height: `${band.height}px`,
+            }"
+          />
+        </template>
+        <div class="playhead" :style="{ left: `${toX(editor.positionMs)}px` }" />
       </div>
     </div>
   </div>
@@ -369,11 +511,6 @@ onBeforeUnmount(() => {
 .content {
   position: relative;
   touch-action: none;
-  cursor: grab;
-}
-
-.content.dragging {
-  cursor: grabbing;
 }
 
 .wave {
@@ -383,19 +520,9 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.ruler {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  cursor: text;
-}
-
 .selection {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
   box-shadow:
     inset 1px 0 0 var(--accent),
     inset -1px 0 0 var(--accent);

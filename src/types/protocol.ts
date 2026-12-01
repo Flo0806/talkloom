@@ -84,6 +84,7 @@ export type EditCommand =
   | { type: "remove"; startMs: number; endMs: number; closeGap: boolean; tracks: number[] }
   | { type: "split"; atMs: number; track: number | null }
   | { type: "moveClip"; track: number; clip: number; positionMs: number }
+  | { type: "trimClip"; track: number; clip: number; edge: "start" | "end"; atMs: number }
   | { type: "moveTrack"; track: number; deltaMs: number }
   | { type: "deleteClip"; track: number; clip: number }
   | { type: "setGain"; track: number; gainDb: number }
