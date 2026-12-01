@@ -1,139 +1,137 @@
-# Stage 2 - Transcribe (goal run plan)
+# Goal run - harden stages 1 to 3
 
-Goal (Flo's view): "I drop the tracks of a recording in, press Transcribe and get a conversation
-with names and timestamps, without installing anything."
+Goal (Flo's view): "Record, transcribe and edit work as they do now, and stay that way: every
+promise the app makes is checked by a machine, the package installs cleanly, and the next session
+knows exactly where things stand."
 
 Goal condition: **every slice below is checked and `pnpm verify` exits 0.**
 
-Tier: application, unattended. Flo reviews this plan and its criteria before the run starts.
+Tier: application, unattended. No new features in this run; Flo has ideas for the editor and
+those come as concepts first. Flo reviews this plan and its criteria before the run starts.
+
+State at the start (2026-12-01): stage 1 (record) and the first versions of stage 2 (transcribe
+projects) and stage 3 (editor with clips: split, move with docking and pushing, trim, marquee,
+context menu, loudness, export) are accepted by Flo and committed. 73 Rust tests, no frontend
+tests, no E2E yet.
 
 ## Rules for the run
 
 - Commit per slice on `main` (one-line Conventional Commit, no body, no trailers). Never push.
-- Only local work: GPU and CPU are free at night, no paid services, no network except the
-  downloads named below.
+- Gentle on Flo's PC: `nice -n 19` and at most `-j 2` for builds; `ionice` does nothing on his
+  NVMe, so keep `target/` small (no full debug info, see `Cargo.toml`). GPU runs are fine.
+- Running tests, headless browsers and GPU transcription is allowed in this run. Do not open the
+  Tauri window and do not play sound on the speakers.
 - Flo's data is read-only: Craig zips in `~/Downloads` are copied to the scratchpad, never moved
   or changed. Real-data results stay in the scratchpad and are not committed.
-- Every claim in a slice is backed by a check that ran; numbers go into the slice's "Result".
+- sudo does not work from any shell Claude starts. If a step needs a system package, note it at
+  the top of this file and continue with the next independent slice.
+- Every claim is backed by a check that ran; numbers go into the slice's "Result".
 - At a real fork that changes what Flo gets (not a technical detail), stop that slice, note the
   question at the top of this file and continue with the next independent slice.
 
 ## Slices
 
-### [ ] S0 - `pnpm verify` and test harness
+### [ ] G0 - `pnpm verify`
 
 One command, cheap to expensive, exit 0 or not:
 
 1. `oxfmt --check`, `oxlint`, `vue-tsc`
 2. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
-3. `cargo test` (unit + property tests)
-4. `vitest run` (frontend logic)
+3. `cargo test` (unit and property tests)
+4. `vitest run` (frontend logic, see G3)
 5. Playwright E2E in **WebKit** (Tauri on Linux renders with WebKitGTK) against the frontend with
-   a mocked engine (`e2e/mock/`, moved from the scratchpad prototype), plus visual baselines
-6. Engine E2E with real PipeWire streams on a null sink (`scripts/e2e-engine.py`, moved from the
-   scratchpad, 17 checks today); skipped with a clear message when PipeWire is not running
+   a mocked backend (`e2e/mock/`, grown from the scratchpad prototype), plus visual baselines
+6. Engine E2E with real PipeWire streams on a null sink (`scripts/e2e-engine.py`, from the
+   scratchpad; 17 checks), skipped with a clear message when PipeWire is not running
 
 Accept:
 
-- `pnpm verify` runs all six gates and exits 0 on the current code.
-- Sabotage probe: breaking one rule in each gate (a copy of a file, restored afterwards) makes
-  `pnpm verify` exit non-zero.
-- Needs: Playwright WebKit download (~100 MB). If WebKit needs system packages, install them with
-  `sudo npx playwright install-deps webkit` - sudo only works in Flo's own terminal, not in any
-  shell Claude starts. Ask Flo, or fall back to Chromium for this run and note it here.
+- `pnpm verify` runs all six gates and exits 0.
+- Sabotage probe: breaking one rule in each gate (on a copy, restored afterwards) makes it fail.
+- Playwright WebKit needs a browser download (~100 MB). If it also needs system packages, use
+  Chromium for this run and note it at the top for Flo.
 
-### [~] S1 - Fast and memory-safe recognition
+### [ ] G1 - Edit model holds its promises for any sequence of edits
 
-- Speech windows: VAD speech joined into contiguous stretches (pauses up to 3 s, at most 28 s),
-  one time offset per window. Packing far-apart speech into one window was tried and dropped:
-  Whisper's word times are too rough to split its sentences back apart.
-- Decoding and resampling stream packet by packet (`resample.rs`), so a track is only held at
-  16 kHz.
+`proptest` over random command sequences (split, remove with and without closing the gap, move
+clip, move track, trim, delete clip, undo, redo) on random tracks.
 
-Result (5-minute, 6-track Craig excerpt, RTX 4060 Ti, dev build with optimised deps):
+Accept, after every step of every sequence:
 
-- 42 s (first run 118 s); 72 of 74 segments lie on real speech of their speaker, the other two
-  are short utterances inside a longer segment; peak memory about 420 MB.
+- clips on a track never overlap and keep their order
+- every clip plays only audio that exists in its file (source range inside the file length)
+- no clip is shorter than the minimum length
+- undo after any command restores the model exactly; redo restores the edited one
+- moving or trimming never removes audio from other clips (sum of clip lengths of the other
+  clips is unchanged)
 
-Open: one full Craig session (about 3 h, 6 tracks) with time and peak memory (`/usr/bin/time
--v`), target below 1.5 GB. Needs Flo's go, it keeps the GPU busy for about 25 minutes.
+### [ ] G2 - Renderer and export at full size
 
-### [ ] S2 - Worker and model handling in the app
+- Render a 6-track edit with 200 clips (split, moved, trimmed, gaps) and compare against a
+  reference built sample by sample from the source files: identical apart from the fades.
+- Export the 5-minute, 6-track Craig excerpt with 20 cuts to FLAC and WAV; record the time.
 
-- App starts one `talkloom --transcribe` worker per job, forwards its events, can cancel it,
-  reports a crash as `crashed` (never a silent stop).
-- Model status and download as Tauri commands with progress events and cancel; a failed or
-  cancelled download leaves no partial file behind.
-- `tauri-plugin-dialog` for choosing files.
+Accept: reference comparison passes; export of the excerpt below 10 s on Flo's machine; peak memory
+of a 3 h track export below 500 MB (`/usr/bin/time -v`).
 
-Accept:
+### [ ] G3 - Frontend logic tests (Vitest)
 
-- Rust tests: a job with an unreadable file ends in `failed/unreadable` with the file index; a
-  killed worker ends in `crashed`; a cancelled download removes its `.part` file.
-- `ModelStatus` is used (the current clippy error is gone).
+`format.ts` (durations, bytes, remaining time, language names), `names.ts` (audio files,
+`transcribable`), `edit.ts` (clip lookup, selection with tracks, toggling a track), the transcribe
+store's position and remaining-time maths. Property tests with `fast-check` where there are inputs.
 
-### [ ] S3 - Transcribe view
+Accept: all pass; each new rule has a sabotage probe that fails.
 
-- Model card: what it is, size, one button, progress bar, readable error, retry.
-- Add files by button and by drag and drop; one row per file with an editable speaker name.
-  Default names: Craig `3-telospyr.flac` -> `telospyr`, Talkloom `Firefox - Tab.flac` ->
-  `Firefox - Tab`, otherwise the file name without extension.
-- Language: from the system language (German -> "Deutsch"), or "Automatisch erkennen".
-- Start, cancel, progress per file with the current stage in plain German.
-- Result: preview of the first turns, "Öffnen", "Im Ordner zeigen".
-- All errors in plain German through `messages.ts`, never raw codes.
-- The home tile "Transkribieren" is active.
+### [ ] G4 - UI journeys and layout (Playwright WebKit, mocked backend)
 
-Accept (Playwright WebKit journeys against the mocked engine):
+Journeys:
 
-- no model -> download -> progress -> ready
-- add three files -> rename one speaker -> start -> progress -> result with preview
-- cancel during recognition -> back to the file list, files kept
-- unreadable file -> German error naming the file
-- visual baselines for: empty, files added, running, done (light and dark)
-- Vitest: speaker-name defaults for the three patterns above, plus umlauts and dots in names.
+- record: choose two sources, record, stop, "Transkribieren" opens the transcript view
+- transcribe: no model, download, add files, rename a speaker, start, progress rings, done, new
+  transcript asks first
+- edit: add tracks, marquee over one track, "Entfernen" and "Durch Stille ersetzen", clip header
+  drag docks then pushes, edge trim, right-click menu entries (enabled and disabled ones), undo
 
-### [ ] S4 - From recording to transcript
+Layout (the bug class Flo found in the transport bar): at window widths 760, 1040 and 1600 px,
+light and dark, no two visible text boxes overlap in any bar or header, and nothing is clipped.
 
-- After a recording, "Transkribieren" opens the view with the recorded tracks (not `Mix.flac`
-  when per-source tracks exist; the mix alone when it is the only file).
+Accept: journeys pass 20 times in a row (flaky hunt); overlap check passes; visual baselines
+stored for home, record, transcribe and edit.
 
-Accept: Playwright journey record -> stop -> "Transkribieren" -> files listed with the right
-speaker names.
+### [ ] G5 - Transcription on a full session
 
-### [ ] S5 - Transcript quality checks on real data
+S1/S5 of the previous plan, still open:
 
-On the full Craig session from S1 (local only, not committed):
+- One full Craig session (about 3 h, 6 tracks) through the release build: time and peak memory.
+- `scripts/check-transcript.py` asserts on any `Transkript.json`: no known hallucination lines, no
+  empty turns, word times ascending inside each segment, every speaker present, segments lie on
+  real speech of their speaker (energy check as used on 2026-12-01).
 
-- no known hallucination lines, no empty turns
-- in the JSON, word times inside each segment are ascending and inside the segment
-- every speaker of the session appears
-- overlaps are marked where two tracks have speech at the same time
+Accept: finishes without error, peak memory below 1.5 GB, checker passes; numbers recorded here.
 
-Accept: a small checker (`scripts/check-transcript.py`) that asserts the four points on any
-`Transkript.json`, run on the session, result recorded here.
+### [ ] G6 - Package
 
-### [ ] S6 - Package
+- `.deb` depends on PipeWire, WebKit, GTK, Vulkan and ALSA (`dpkg-deb -f`); `ldd` on the packaged
+  binary finds every library.
+- The release binary transcribes the 5-minute excerpt and exports an edit (no GUI needed: worker
+  and export are callable headless).
 
-- `.deb` depends on `libvulkan1` too (whisper uses Vulkan), checked with `dpkg-deb -f`.
-- `ldd` on the packaged binary finds every library.
-- Release build transcribes the 5-minute excerpt (proves the packaged binary has working GPU
-  code, not only the dev build).
+Accept: checks pass; `.deb` path and size recorded here.
 
-Accept: the three checks above pass; `.deb` path and size recorded here.
+### [ ] G7 - Hand-over
 
-### [ ] S7 - Hand-over
+- README for people (install, record, transcribe, edit) and for developers (setup, `pnpm verify`,
+  architecture in a few lines, the PC-friendly build settings).
+- `HANDOFF.md` and `CLAUDE.md` updated: editor design decisions (clips, docking and pushing instead
+  of cutting, one rule in Rust also for previews, Apple patterns from the GarageBand/Logic guides,
+  timeline performance), numbers from G2 and G5, what is open.
+- One independent review agent reads the stage 2 and 3 code for crash and data-loss risks; each
+  real finding becomes a test and a fix.
 
-- README for people (install, first recording, first transcript) and for developers (setup,
-  `pnpm verify`, architecture in a few lines).
-- `HANDOFF.md` updated: what was built, numbers from S1/S5, what is open.
-- One independent review agent reads the stage-2 diff for crash and data-loss risks; each real
-  finding becomes a test and a fix.
-
-Accept: README and HANDOFF exist and match the code; review findings resolved or listed here
-with a reason.
+Accept: documents match the code; review findings fixed or listed here with a reason.
 
 ## Not in this run
 
-Diarization of single-file recordings, LLM speaker pass, cloud API, Windows/macOS capture, the
-about dialog. Each comes after Flo accepts stage 2.
+New editor features (Flo has ideas; candidates so far: shorten pauses, export limiter, edit by
+text, filler words, noise reduction, automatic sync), diarization, LLM speaker pass, cloud API,
+Windows/macOS capture, UI languages, the about dialog.
