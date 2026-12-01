@@ -47,7 +47,7 @@ Three tasks, each a tile on the start screen:
   2. Transcribe
   3. Edit
 
-## Stage 1 - proposal (agreed in principle, confirm with Flo before building)
+## Stage 1 (Record) - accepted by Flo 2026-12-01
 
 Goal (user's view): "I install Talkloom, pick Discord and my browser tab, press record and get a
 file - without ever seeing a terminal."
@@ -118,10 +118,6 @@ Installing them is Flo's machine - say what and why first.
   into the project `CLAUDE.md`.
 - **Tooling:** Rust project - use what is modern, common and helpful, no need to ask.
 
-## Open with Flo
-
-- Confirm stage 1 as written above.
-
 ## Stage 2 (Transcribe) - accepted by Flo 2026-12-01 (first version)
 
 - Worker process per job (`talkloom --transcribe`), whisper.cpp via whisper-rs with Vulkan,
@@ -135,3 +131,45 @@ Installing them is Flo's machine - say what and why first.
   our crate; `opt-level = 1` for it too), and full debug info made `target/` 17 GB and stalled
   Flo's disk.
 - Open: the full 3 h session test (PLAN.md S1), then the rest of PLAN.md.
+
+## Stage 3 (Edit) - first version accepted by Flo 2026-12-01
+
+- `src-tauri/src/edit/`: `model` (tracks of clips, every change an `EditCommand` with undo by
+  model snapshots; these commands are the future AI assistant's tools), `render` (one renderer
+  for playback and export: clips per track, silence in gaps, 10 ms fades at clip edges except
+  seamless splits), `player` (cpal, renderer thread feeds a short queue), `export` (FLAC/WAV),
+  `loudness` (EBU R128 to -20 LUFS), `peaks` (waveform, 100/s, cached). `media/` holds the shared
+  file reader with seeking and the streaming resampler.
+- `src/components/EditTimeline.vue`: one canvas for the visible part; waveform mipmaps; overlays
+  for selection and playhead; the playhead glides between Rust's 30 Hz updates.
+
+Editor rules Flo set (keep them):
+
+- **Dragging never cuts or covers anything.** A moved or stretched clip docks to its neighbour
+  (sticks for 28 px), pulled further it pushes the neighbours along like wagons; order on a track
+  stays. Flo: cutting on drag is what annoys him in other programs.
+- **The preview of a drag is computed by Rust (`edit_preview`) with the same rule as the drop**;
+  never mirror model rules in TypeScript.
+- **Young to old:** everything clickable and labelled, shortcuts only as extras in tooltips.
+  Before UI decisions, research Apple's way (GarageBand, Logic, Final Cut guides, HIG); Flo wants
+  it "perfekt", not improvised.
+- Apple patterns in use: clip header strip moves (Shift: whole track), edges trim, dragging in
+  the waveform is a marquee over exactly the swept tracks (ruler: all tracks), Shift-click on a
+  track head toggles it in the selection, split affects only the chosen clip's track, right-click
+  menus short with verbs, groups, red for deleting, unavailable entries dimmed.
+- Two ways to delete a marked stretch: "Entfernen" (closes the gap) and "Durch Stille ersetzen".
+- Transport bar in three fixed zones (transport + LCD time, context actions, tools); text must
+  never overlap at any window width.
+
+Working with Flo on this project (2026-12-01):
+
+- Build freely, commit when a part works; start nothing (app, GPU runs, browser tests) without
+  asking; say the plan before building and wait for his yes.
+- His PC: builds with `nice -n 19 -j 2`; small `target/` (no full debug info); the app is started
+  by Flo with `pnpm dev:app` when Claude says "guck".
+- sudo only in Flo's own terminal; give him the command.
+- No version bump, tag, release or push without Flo.
+
+Next: the hardening goal run in `PLAN.md` (G0 to G8). After that Flo has ideas for the editor;
+candidates: shorten pauses, edit by text, filler words, noise reduction, automatic sync, copy and
+paste; before 1.0: UI in English and German, about dialog with version and new icon.

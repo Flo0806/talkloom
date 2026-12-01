@@ -6,8 +6,8 @@ knows exactly where things stand."
 
 Goal condition: **every slice below is checked and `pnpm verify` exits 0.**
 
-Tier: application, unattended. No new features in this run; Flo has ideas for the editor and
-those come as concepts first. Flo reviews this plan and its criteria before the run starts.
+Tier: application, unattended. The editor is rounded off (G1), nothing beyond that: Flo has ideas
+for new editor features and those come as concepts first. Flo reviews the result the next day.
 
 State at the start (2026-12-01): stage 1 (record) and the first versions of stage 2 (transcribe
 projects) and stage 3 (editor with clips: split, move with docking and pushing, trim, marquee,
@@ -16,7 +16,8 @@ tests, no E2E yet.
 
 ## Rules for the run
 
-- Commit per slice on `main` (one-line Conventional Commit, no body, no trailers). Never push.
+- Commit per slice on `main` (one-line Conventional Commit, no body, no trailers).
+- **No version bump, no tag, no release, no push.** Flo accepts everything before any of these.
 - Gentle on Flo's PC: `nice -n 19` and at most `-j 2` for builds; `ionice` does nothing on his
   NVMe, so keep `target/` small (no full debug info, see `Cargo.toml`). GPU runs are fine.
 - Running tests, headless browsers and GPU transcription is allowed in this run. Do not open the
@@ -38,7 +39,7 @@ One command, cheap to expensive, exit 0 or not:
 1. `oxfmt --check`, `oxlint`, `vue-tsc`
 2. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 3. `cargo test` (unit and property tests)
-4. `vitest run` (frontend logic, see G3)
+4. `vitest run` (frontend logic, see G4)
 5. Playwright E2E in **WebKit** (Tauri on Linux renders with WebKitGTK) against the frontend with
    a mocked backend (`e2e/mock/`, grown from the scratchpad prototype), plus visual baselines
 6. Engine E2E with real PipeWire streams on a null sink (`scripts/e2e-engine.py`, from the
@@ -51,7 +52,34 @@ Accept:
 - Playwright WebKit needs a browser download (~100 MB). If it also needs system packages, use
   Chromium for this run and note it at the top for Flo.
 
-### [ ] G1 - Edit model holds its promises for any sequence of edits
+### [ ] G1 - Round off the editor
+
+What people expect from a finished editor, without new big features. Apple patterns as in the
+GarageBand and Logic guides and the HIG (see HANDOFF.md); everything clickable, shortcuts in the
+tooltips.
+
+1. **Many tracks:** the timeline scrolls vertically, track heads and lanes stay in line, the ruler
+   stays visible at the top.
+2. **Zoom without shortcuts:** visible zoom out / zoom in buttons, "Alles zeigen" (fit), "Auswahl
+   zeigen" (zoom to the marked stretch or chosen clip). Ctrl+wheel keeps working.
+3. **Limiter on export:** a true-peak limiter at -1 dBTP on the mix, always on, no setting, so
+   matching loudness can never make the export clip. Playback uses the same chain.
+4. **Select all and deselect:** Ctrl+A and a context menu entry mark the whole timeline; Escape
+   and a click on empty space deselect, consistently.
+5. **Editing while playing:** a cut restarts playback at the same timeline position; volume, mute
+   and solo never interrupt it (check, fix where not).
+6. **Empty and error states:** missing file, unreadable file, failed or cancelled export, no sound
+   output: each with a clear German message from `messages.ts` and a way forward.
+
+Accept:
+
+- Rust tests for the limiter: a signal 6 dB too loud comes out with no sample above -1 dBTP, a
+  quiet signal passes unchanged (bit-identical below the threshold).
+- G5 journeys cover points 1, 2, 4 and 6 (vertical scroll with 10 tracks, the zoom buttons,
+  Ctrl+A, the error messages).
+- Nothing here changes how existing gestures behave.
+
+### [ ] G2 - Edit model holds its promises for any sequence of edits
 
 `proptest` over random command sequences (split, remove with and without closing the gap, move
 clip, move track, trim, delete clip, undo, redo) on random tracks.
@@ -65,7 +93,7 @@ Accept, after every step of every sequence:
 - moving or trimming never removes audio from other clips (sum of clip lengths of the other
   clips is unchanged)
 
-### [ ] G2 - Renderer and export at full size
+### [ ] G3 - Renderer and export at full size
 
 - Render a 6-track edit with 200 clips (split, moved, trimmed, gaps) and compare against a
   reference built sample by sample from the source files: identical apart from the fades.
@@ -74,7 +102,7 @@ Accept, after every step of every sequence:
 Accept: reference comparison passes; export of the excerpt below 10 s on Flo's machine; peak memory
 of a 3 h track export below 500 MB (`/usr/bin/time -v`).
 
-### [ ] G3 - Frontend logic tests (Vitest)
+### [ ] G4 - Frontend logic tests (Vitest)
 
 `format.ts` (durations, bytes, remaining time, language names), `names.ts` (audio files,
 `transcribable`), `edit.ts` (clip lookup, selection with tracks, toggling a track), the transcribe
@@ -82,7 +110,7 @@ store's position and remaining-time maths. Property tests with `fast-check` wher
 
 Accept: all pass; each new rule has a sabotage probe that fails.
 
-### [ ] G4 - UI journeys and layout (Playwright WebKit, mocked backend)
+### [ ] G5 - UI journeys and layout (Playwright WebKit, mocked backend)
 
 Journeys:
 
@@ -98,7 +126,7 @@ light and dark, no two visible text boxes overlap in any bar or header, and noth
 Accept: journeys pass 20 times in a row (flaky hunt); overlap check passes; visual baselines
 stored for home, record, transcribe and edit.
 
-### [ ] G5 - Transcription on a full session
+### [ ] G6 - Transcription on a full session
 
 S1/S5 of the previous plan, still open:
 
@@ -109,7 +137,7 @@ S1/S5 of the previous plan, still open:
 
 Accept: finishes without error, peak memory below 1.5 GB, checker passes; numbers recorded here.
 
-### [ ] G6 - Package
+### [ ] G7 - Package
 
 - `.deb` depends on PipeWire, WebKit, GTK, Vulkan and ALSA (`dpkg-deb -f`); `ldd` on the packaged
   binary finds every library.
@@ -118,13 +146,13 @@ Accept: finishes without error, peak memory below 1.5 GB, checker passes; number
 
 Accept: checks pass; `.deb` path and size recorded here.
 
-### [ ] G7 - Hand-over
+### [ ] G8 - Hand-over
 
 - README for people (install, record, transcribe, edit) and for developers (setup, `pnpm verify`,
   architecture in a few lines, the PC-friendly build settings).
 - `HANDOFF.md` and `CLAUDE.md` updated: editor design decisions (clips, docking and pushing instead
   of cutting, one rule in Rust also for previews, Apple patterns from the GarageBand/Logic guides,
-  timeline performance), numbers from G2 and G5, what is open.
+  timeline performance), numbers from G3 and G6, what is open.
 - One independent review agent reads the stage 2 and 3 code for crash and data-loss risks; each
   real finding becomes a test and a fix.
 
@@ -132,6 +160,6 @@ Accept: documents match the code; review findings fixed or listed here with a re
 
 ## Not in this run
 
-New editor features (Flo has ideas; candidates so far: shorten pauses, export limiter, edit by
-text, filler words, noise reduction, automatic sync), diarization, LLM speaker pass, cloud API,
+New editor features (Flo has ideas; candidates so far: shorten pauses, edit by text, filler words,
+noise reduction, automatic sync, copy and paste of clips), diarization, LLM speaker pass, cloud API,
 Windows/macOS capture, UI languages, the about dialog.
