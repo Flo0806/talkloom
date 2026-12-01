@@ -364,7 +364,7 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
     })
 }
 
-fn folder_key(folder: &Path) -> String {
+pub(crate) fn folder_key(folder: &Path) -> String {
     let canonical = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
     let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()

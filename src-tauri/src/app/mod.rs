@@ -1,6 +1,7 @@
 //! The window process: UI glue only. Audio work happens in the engine process, speech
 //! recognition in a worker process per job.
 
+mod editor;
 mod engine_process;
 mod models;
 mod transcripts;
@@ -10,7 +11,11 @@ use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::protocol::{Command, ModelStatus, ProjectSnapshot};
+use crate::{
+    edit::model::EditCommand,
+    protocol::{Command, EditSnapshot, ModelStatus, ProjectSnapshot},
+};
+use editor::Editor;
 use engine_process::EngineProcess;
 use models::Models;
 use transcripts::Transcripts;
@@ -87,6 +92,69 @@ fn transcribe_cancel(transcripts: Shared<'_>) {
     transcripts.cancel();
 }
 
+type EditorState<'a> = State<'a, Arc<Editor>>;
+
+#[tauri::command]
+fn edit_get(editor: EditorState<'_>) -> Option<EditSnapshot> {
+    editor.snapshot()
+}
+
+#[tauri::command]
+fn edit_add(paths: Vec<PathBuf>, editor: EditorState<'_>) {
+    editor.add(paths);
+}
+
+/// Raw bytes, one per 10 ms: far smaller and faster than JSON for hours of audio.
+#[tauri::command]
+fn edit_peaks(track: u32, editor: EditorState<'_>) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(editor.peaks(track).map(|p| p.to_vec()).unwrap_or_default())
+}
+
+#[tauri::command]
+fn edit_command(command: EditCommand, editor: EditorState<'_>) {
+    editor.command(&command);
+}
+
+#[tauri::command]
+fn edit_undo(editor: EditorState<'_>) {
+    editor.undo();
+}
+
+#[tauri::command]
+fn edit_redo(editor: EditorState<'_>) {
+    editor.redo();
+}
+
+#[tauri::command]
+fn edit_close(editor: EditorState<'_>) {
+    editor.close();
+}
+
+#[tauri::command]
+fn edit_play(from_ms: u64, editor: EditorState<'_>) {
+    editor.play(from_ms);
+}
+
+#[tauri::command]
+fn edit_pause(editor: EditorState<'_>) {
+    editor.pause();
+}
+
+#[tauri::command]
+fn edit_match_loudness(editor: EditorState<'_>) {
+    editor.match_loudness();
+}
+
+#[tauri::command]
+fn edit_export(path: PathBuf, per_track: bool, editor: EditorState<'_>) {
+    editor.export(path, per_track);
+}
+
+#[tauri::command]
+fn edit_cancel_job(editor: EditorState<'_>) {
+    editor.cancel_job();
+}
+
 #[tauri::command]
 fn models_status(models: State<'_, Arc<Models>>) -> ModelStatus {
     models.status()
@@ -110,6 +178,7 @@ pub fn run() {
             app.manage(EngineProcess::start(app.handle().clone()));
             app.manage(Transcripts::new(app.handle().clone()));
             app.manage(Arc::new(Models::default()));
+            app.manage(Editor::new(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -124,6 +193,18 @@ pub fn run() {
             project_redo,
             project_language,
             project_discard,
+            edit_get,
+            edit_add,
+            edit_peaks,
+            edit_command,
+            edit_undo,
+            edit_redo,
+            edit_close,
+            edit_play,
+            edit_pause,
+            edit_match_loudness,
+            edit_export,
+            edit_cancel_job,
             transcribe_start,
             transcribe_cancel,
             models_status,

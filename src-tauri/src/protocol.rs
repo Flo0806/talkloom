@@ -243,3 +243,60 @@ pub enum ModelError {
     Checksum,
     Write,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditTrack {
+    pub id: u32,
+    pub name: String,
+    pub path: PathBuf,
+    pub length_ms: u64,
+    pub gain_db: f32,
+    pub muted: bool,
+    pub solo: bool,
+    /// Heard, taking mute and solo into account.
+    pub audible: bool,
+    /// The waveform is ready to fetch.
+    pub peaks: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditJob {
+    Loudness,
+    Export,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSnapshot {
+    pub folder: PathBuf,
+    pub tracks: Vec<EditTrack>,
+    /// Files still being read in.
+    pub loading: Vec<PathBuf>,
+    /// Removed stretches in source time.
+    pub cuts: Vec<crate::edit::model::Span>,
+    pub edited_length_ms: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub job: Option<EditJob>,
+    pub job_fraction: f32,
+    pub exported: Vec<PathBuf>,
+    pub error: Option<EditError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditError {
+    Unreadable,
+    NoOutput,
+    Playback,
+    Write,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playhead {
+    pub playing: bool,
+    pub position_ms: u64,
+}
