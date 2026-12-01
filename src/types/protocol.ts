@@ -78,8 +78,14 @@ export type ModelStatus = {
 
 export type Span = { startMs: number; endMs: number };
 
+export type Clip = { id: number; sourceStartMs: number; sourceEndMs: number; positionMs: number };
+
 export type EditCommand =
-  | { type: "remove"; startMs: number; endMs: number }
+  | { type: "remove"; startMs: number; endMs: number; closeGap: boolean; tracks: number[] }
+  | { type: "split"; atMs: number; track: number | null }
+  | { type: "moveClip"; track: number; clip: number; positionMs: number }
+  | { type: "moveTrack"; track: number; deltaMs: number }
+  | { type: "deleteClip"; track: number; clip: number }
   | { type: "setGain"; track: number; gainDb: number }
   | { type: "setMuted"; track: number; muted: boolean }
   | { type: "setSolo"; track: number; solo: boolean }
@@ -95,6 +101,7 @@ export type EditTrack = {
   solo: boolean;
   audible: boolean;
   peaks: boolean;
+  clips: Clip[];
 };
 
 export type EditError = "unreadable" | "noOutput" | "playback" | "write";
@@ -103,8 +110,7 @@ export type EditSnapshot = {
   folder: string;
   tracks: EditTrack[];
   loading: string[];
-  cuts: Span[];
-  editedLengthMs: number;
+  lengthMs: number;
   canUndo: boolean;
   canRedo: boolean;
   job: "loudness" | "export" | null;

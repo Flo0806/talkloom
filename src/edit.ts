@@ -5,41 +5,35 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { computed, reactive, shallowReactive } from "vue";
 import { isAudio } from "./names";
-import type { EditCommand, EditSnapshot, Playhead, Span } from "./types/protocol";
+import type { Clip, EditCommand, EditSnapshot, EditTrack, Playhead, Span } from "./types/protocol";
+
+export type ClipRef = { track: number; clip: number };
 
 export const editor = reactive({
   edit: null as EditSnapshot | null,
   playing: false,
-  /** Edited time of the playhead. */
+  /** Timeline time of the playhead. */
   positionMs: 0,
+  /** A stretch of the timeline across all tracks. */
   selection: null as Span | null,
+  /** One chosen clip; only one of `selection` and `clip` is set. */
+  clip: null as ClipRef | null,
   /** Pixels per second; `null` fits the whole edit into the view. */
   zoom: null as number | null,
 });
 
-/** Waveform bytes per track id (one per 10 ms of source time). */
+/** Waveform bytes per track id (one per 10 ms of file time). */
 export const peaks = shallowReactive(new Map<number, Uint8Array>());
 
-export const length = computed(() => editor.edit?.editedLengthMs ?? 0);
+export const length = computed(() => editor.edit?.lengthMs ?? 0);
 
-/** Source time of an edited time: the removed stretches are skipped. */
-export function toSource(editedMs: number, cuts: Span[]): number {
-  let source = editedMs;
-  for (const cut of cuts) {
-    if (cut.startMs <= source) source += cut.endMs - cut.startMs;
-    else break;
-  }
-  return source;
+/** The clip of a track that plays at a timeline time, if any. */
+export function clipAt(track: EditTrack, ms: number): Clip | undefined {
+  return track.clips.find((c) => c.positionMs <= ms && ms < c.positionMs + clipLength(c));
 }
 
-/** Where the cuts sit on the edited timeline. */
-export function cutMarks(cuts: Span[]): number[] {
-  let removed = 0;
-  return cuts.map((cut) => {
-    const at = cut.startMs - removed;
-    removed += cut.endMs - cut.startMs;
-    return at;
-  });
+export function clipLength(clip: Clip): number {
+  return clip.sourceEndMs - clip.sourceStartMs;
 }
 
 export async function addFiles(paths: string[]): Promise<number> {
@@ -50,7 +44,14 @@ export async function addFiles(paths: string[]): Promise<number> {
 
 export async function closeEdit() {
   await invoke("edit_close");
-  Object.assign(editor, { edit: null, playing: false, positionMs: 0, selection: null, zoom: null });
+  Object.assign(editor, {
+    edit: null,
+    playing: false,
+    positionMs: 0,
+    selection: null,
+    clip: null,
+    zoom: null,
+  });
   peaks.clear();
 }
 
@@ -72,12 +73,50 @@ export function seek(ms: number) {
   if (editor.playing) void play(editor.positionMs);
 }
 
-export async function removeSelection() {
+export function selectRange(span: Span | null) {
+  editor.selection = span;
+  if (span) editor.clip = null;
+}
+
+export function selectClip(clip: ClipRef | null) {
+  editor.clip = clip;
+  if (clip) editor.selection = null;
+}
+
+/** Removes the marked stretch from all tracks; `closeGap` moves what follows up. */
+export async function removeSelection(closeGap: boolean) {
   const s = editor.selection;
   if (!s || s.endMs - s.startMs < 10) return;
   editor.selection = null;
   editor.positionMs = s.startMs;
-  await command({ type: "remove", startMs: Math.round(s.startMs), endMs: Math.round(s.endMs) });
+  await command({
+    type: "remove",
+    startMs: Math.round(s.startMs),
+    endMs: Math.round(s.endMs),
+    closeGap,
+    tracks: [],
+  });
+}
+
+export async function deleteClip() {
+  const c = editor.clip;
+  if (!c) return;
+  editor.clip = null;
+  await command({ type: "deleteClip", track: c.track, clip: c.clip });
+}
+
+/** Splits at the playhead: the chosen clip's track, or every track. */
+export const split = () =>
+  command({
+    type: "split",
+    atMs: Math.round(editor.positionMs),
+    track: editor.clip?.track ?? null,
+  });
+
+/** The one key for "get rid of it": the marked stretch, else the chosen clip. */
+export function deleteChosen(keepGap = false) {
+  if (editor.selection) return removeSelection(!keepGap);
+  return deleteClip();
 }
 
 export const matchLoudness = () => invoke("edit_match_loudness");
@@ -99,7 +138,12 @@ async function fetchPeaks(snapshot: EditSnapshot) {
 
 function onEdit(snapshot: EditSnapshot) {
   editor.edit = snapshot;
-  editor.positionMs = Math.min(editor.positionMs, snapshot.editedLengthMs);
+  editor.positionMs = Math.min(editor.positionMs, snapshot.lengthMs);
+  // A chosen clip that no longer exists (undo, split) is let go.
+  const c = editor.clip;
+  if (c && !snapshot.tracks.some((t) => t.id === c.track && t.clips.some((k) => k.id === c.clip))) {
+    editor.clip = null;
+  }
   void fetchPeaks(snapshot);
 }
 

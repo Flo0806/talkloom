@@ -258,6 +258,7 @@ pub struct EditTrack {
     pub audible: bool,
     /// The waveform is ready to fetch.
     pub peaks: bool,
+    pub clips: Vec<crate::edit::model::Clip>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,9 +275,7 @@ pub struct EditSnapshot {
     pub tracks: Vec<EditTrack>,
     /// Files still being read in.
     pub loading: Vec<PathBuf>,
-    /// Removed stretches in source time.
-    pub cuts: Vec<crate::edit::model::Span>,
-    pub edited_length_ms: u64,
+    pub length_ms: u64,
     pub can_undo: bool,
     pub can_redo: bool,
     pub job: Option<EditJob>,

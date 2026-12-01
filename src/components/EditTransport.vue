@@ -8,7 +8,9 @@ import {
   length,
   matchLoudness,
   redo,
+  deleteClip,
   removeSelection,
+  split,
   togglePlay,
   undo,
 } from "../edit";
@@ -78,8 +80,25 @@ const jobLine = computed(() => {
         <span class="info">
           Auswahl {{ formatDuration(selection.startMs) }} – {{ formatDuration(selection.endMs) }}
         </span>
-        <button class="primary danger" title="Entfernen (Entf)" @click="removeSelection">
+        <button
+          class="secondary"
+          title="Löschen, die Stelle bleibt als Stille stehen (Umschalt+Entf)"
+          @click="removeSelection(false)"
+        >
+          Nur löschen
+        </button>
+        <button
+          class="primary danger"
+          title="Entfernen und alles Folgende nachrücken lassen (Entf)"
+          @click="removeSelection(true)"
+        >
           Entfernen
+        </button>
+      </template>
+      <template v-else-if="editor.clip">
+        <span class="info">Clip ausgewählt · ziehen zum Verschieben</span>
+        <button class="secondary" title="Clip löschen, die Lücke bleibt (Entf)" @click="deleteClip">
+          Löschen
         </button>
       </template>
       <span v-else-if="edit?.error" class="error">{{ describeEditError(edit.error) }}</span>
@@ -87,10 +106,29 @@ const jobLine = computed(() => {
         Gespeichert: {{ fileName(edit.exported[0]!) }}
         <button class="link" @click="reveal(edit.exported[0]!)">Im Ordner zeigen</button>
       </span>
-      <span v-else class="hint">Zum Markieren über die Spuren ziehen</span>
+      <span v-else class="hint">
+        Im Zeitlineal ziehen markiert · Clips ziehen verschiebt, mit ⇧ die ganze Spur
+      </span>
     </div>
 
     <div class="tools">
+      <button
+        class="icon"
+        :disabled="!edit?.tracks.length"
+        title="Am Abspielkopf trennen (S)"
+        @click="split"
+      >
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+          <circle cx="6" cy="14.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="14" cy="14.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <path
+            d="M7.6 12.6 15 3.5M12.4 12.6 5 3.5"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
       <button class="icon" :disabled="!edit?.canUndo" title="Rückgängig (Strg+Z)" @click="undo">
         <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
           <path

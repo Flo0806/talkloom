@@ -1,16 +1,17 @@
-//! Turns an edit into sound: from any point of the timeline, the stereo mix of all tracks with
-//! the removed stretches skipped and a short fade at every cut. Playback and export both use
-//! this, so what is heard is exactly what is exported.
+//! Turns an edit into sound: from any point of the timeline, the stereo mix of all tracks, each
+//! playing its clips and silence between them, with a short fade at every clip edge. Playback and
+//! export both use this, so what is heard is exactly what is exported.
 
 use std::collections::VecDeque;
 
-use super::model::{EditModel, Span};
+use super::model::{Clip, EditModel};
 use crate::media::{AudioError, Reader, Resampler};
 
 /// Long enough to hide the click of a cut, short enough not to be heard as a fade.
 const FADE_MS: u64 = 10;
 pub const CHANNELS: usize = 2;
 
+/// One file, decoded and converted to the output rate on demand.
 struct Source {
     reader: Reader,
     resampler: Option<Resampler>,
@@ -18,42 +19,28 @@ struct Source {
     ready: VecDeque<f32>,
     block: Vec<f32>,
     ended: bool,
-    gain: f32,
 }
 
 impl Source {
-    fn open(path: &std::path::Path, rate: u32) -> Result<Self, AudioError> {
-        let mut source = Self {
+    fn open(path: &std::path::Path) -> Result<Self, AudioError> {
+        Ok(Self {
             reader: Reader::open(path)?,
             resampler: None,
             ready: VecDeque::new(),
             block: Vec::new(),
             ended: false,
-            gain: 1.0,
-        };
-        source.restart(rate)?;
-        Ok(source)
+        })
     }
 
-    /// A fresh resampler after a jump, so no sound from before the jump leaks in.
-    fn restart(&mut self, rate: u32) -> Result<(), AudioError> {
+    /// Continues at `ms` of the file, with a fresh resampler so nothing from before leaks in.
+    fn seek(&mut self, ms: u64, rate: u32) -> Result<(), AudioError> {
         self.ready.clear();
-        self.ended = false;
+        self.ended = self.reader.seek(ms).is_err();
         self.resampler = (self.reader.rate != rate)
             .then(|| Resampler::new(self.reader.rate, rate, CHANNELS))
             .transpose()
             .map_err(|_| AudioError::Resample)?;
         Ok(())
-    }
-
-    fn seek(&mut self, ms: u64, rate: u32) -> Result<(), AudioError> {
-        // Past the end of a shorter track there is simply nothing to read.
-        if self.reader.seek(ms).is_err() {
-            self.restart(rate)?;
-            self.ended = true;
-            return Ok(());
-        }
-        self.restart(rate)
     }
 
     /// Makes `frames` stereo frames ready; silence once the file has ended.
@@ -79,39 +66,51 @@ impl Source {
     }
 }
 
+struct TrackPlayer {
+    source: Source,
+    clips: Vec<Clip>,
+    gain: f32,
+    /// Where reading would continue without a jump: (timeline frame, source frame).
+    next: Option<(u64, u64)>,
+}
+
 pub struct Renderer {
-    sources: Vec<Source>,
-    kept: Vec<Span>,
-    source_length: u64,
+    tracks: Vec<TrackPlayer>,
     rate: u32,
-    /// Index into `kept` and frames already played of that span.
-    span: usize,
-    played: u64,
+    /// Timeline frame of the next sample.
+    position: u64,
+    length: u64,
 }
 
 impl Renderer {
     pub fn new(model: &EditModel, rate: u32) -> Result<Self, AudioError> {
-        let sources = model
+        let tracks = model
             .tracks
             .iter()
-            .map(|t| Source::open(&t.path, rate))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|t| {
+                Ok(TrackPlayer {
+                    source: Source::open(&t.path)?,
+                    clips: t.clips.clone(),
+                    gain: 1.0,
+                    next: None,
+                })
+            })
+            .collect::<Result<Vec<_>, AudioError>>()?;
         let mut renderer = Self {
-            sources,
-            kept: model.kept(),
-            source_length: model.source_length(),
+            tracks,
             rate,
-            span: 0,
-            played: 0,
+            position: 0,
+            length: 0,
         };
+        renderer.length = renderer.frames(model.length());
         renderer.set_mix(model);
         Ok(renderer)
     }
 
     /// Volumes, mute and solo, without jumping.
     pub fn set_mix(&mut self, model: &EditModel) {
-        for (source, track) in self.sources.iter_mut().zip(&model.tracks) {
-            source.gain = if model.audible(track) {
+        for (player, track) in self.tracks.iter_mut().zip(&model.tracks) {
+            player.gain = if model.audible(track) {
                 db_to_gain(track.gain_db)
             } else {
                 0.0
@@ -119,86 +118,99 @@ impl Renderer {
         }
     }
 
-    /// Continues at an edited time.
-    pub fn seek(&mut self, edited_ms: u64) -> Result<(), AudioError> {
-        let mut before = 0;
-        self.span = self.kept.len();
-        for (index, span) in self.kept.iter().enumerate() {
-            if edited_ms < before + span.len() {
-                self.span = index;
-                self.played = self.frames(edited_ms - before);
-                break;
-            }
-            before += span.len();
-        }
-        self.jump()
-    }
-
-    /// Fills `out` (interleaved stereo); returns the frames written, 0 at the end.
-    pub fn render(&mut self, out: &mut [f32]) -> Result<usize, AudioError> {
-        let wanted = out.len() / CHANNELS;
-        let mut written = 0;
-        while written < wanted {
-            let Some(span) = self.kept.get(self.span).copied() else {
-                break;
-            };
-            let span_frames = self.frames(span.len());
-            if self.played >= span_frames {
-                self.span += 1;
-                self.played = 0;
-                self.jump()?;
-                continue;
-            }
-            let n = (wanted - written).min((span_frames - self.played) as usize);
-            let chunk = &mut out[written * CHANNELS..(written + n) * CHANNELS];
-            chunk.fill(0.0);
-            for source in &mut self.sources {
-                source.fill(n)?;
-                for (o, s) in chunk.iter_mut().zip(source.ready.drain(..n * CHANNELS)) {
-                    *o += s * source.gain;
-                }
-            }
-            self.fade(span, span_frames, chunk);
-            self.played += n as u64;
-            written += n;
-        }
-        Ok(written)
-    }
-
-    /// Fades in after a cut and out before one; the very start and end of the file stay as is.
-    fn fade(&self, span: Span, span_frames: u64, chunk: &mut [f32]) {
-        let fade = self.frames(FADE_MS).max(1);
-        let fade_in = span.start_ms > 0;
-        let fade_out = span.end_ms < self.source_length;
-        for (i, frame) in chunk.chunks_exact_mut(CHANNELS).enumerate() {
-            let at = self.played + i as u64;
-            let mut gain = 1.0f32;
-            if fade_in && at < fade {
-                gain = gain.min(at as f32 / fade as f32);
-            }
-            if fade_out && span_frames - at <= fade {
-                gain = gain.min((span_frames - at) as f32 / fade as f32);
-            }
-            if gain < 1.0 {
-                frame.iter_mut().for_each(|s| *s *= gain);
-            }
-        }
-    }
-
-    fn jump(&mut self) -> Result<(), AudioError> {
-        let Some(span) = self.kept.get(self.span).copied() else {
-            return Ok(());
-        };
-        let source_ms = span.start_ms + self.played * 1000 / u64::from(self.rate);
-        for source in &mut self.sources {
-            source.seek(source_ms, self.rate)?;
+    /// Continues at a timeline time.
+    pub fn seek(&mut self, ms: u64) -> Result<(), AudioError> {
+        self.position = self.frames(ms).min(self.length);
+        for track in &mut self.tracks {
+            track.next = None;
         }
         Ok(())
     }
 
-    fn frames(&self, ms: u64) -> u64 {
-        ms * u64::from(self.rate) / 1000
+    /// Fills `out` (interleaved stereo); returns the frames written, 0 at the end.
+    pub fn render(&mut self, out: &mut [f32]) -> Result<usize, AudioError> {
+        let n = (out.len() / CHANNELS).min((self.length - self.position) as usize);
+        let out = &mut out[..n * CHANNELS];
+        out.fill(0.0);
+        let (start, rate) = (self.position, self.rate);
+        for track in &mut self.tracks {
+            render_track(track, start, out, rate)?;
+        }
+        self.position += n as u64;
+        Ok(n)
     }
+
+    fn frames(&self, ms: u64) -> u64 {
+        to_frames(ms, self.rate)
+    }
+}
+
+/// Mixes one track's clips for the timeline frames `start..start + out.len() / 2` into `out`.
+fn render_track(
+    track: &mut TrackPlayer,
+    start: u64,
+    out: &mut [f32],
+    rate: u32,
+) -> Result<(), AudioError> {
+    let n = (out.len() / CHANNELS) as u64;
+    let fade = to_frames(FADE_MS, rate).max(1);
+    let mut at = start;
+    while at < start + n {
+        let Some(index) = track
+            .clips
+            .iter()
+            .position(|c| to_frames(c.end_ms(), rate) > at)
+        else {
+            break;
+        };
+        let clip = track.clips[index];
+        let (clip_start, clip_end) = (
+            to_frames(clip.position_ms, rate),
+            to_frames(clip.end_ms(), rate),
+        );
+        if clip_start > at {
+            // A gap: silence until the clip begins.
+            at = clip_start.min(start + n);
+            continue;
+        }
+        let source_frame = to_frames(clip.source_start_ms, rate) + (at - clip_start);
+        if track.next != Some((at, source_frame)) {
+            track
+                .source
+                .seek(source_frame * 1000 / u64::from(rate), rate)?;
+        }
+        let count = (clip_end.min(start + n) - at) as usize;
+        track.source.fill(count)?;
+        let joined_before = index > 0 && track.clips[index - 1].continues_into(&clip);
+        let joined_after = track
+            .clips
+            .get(index + 1)
+            .is_some_and(|next| clip.continues_into(next));
+        let offset = (at - start) as usize * CHANNELS;
+        let samples = track.source.ready.drain(..count * CHANNELS);
+        for (i, (o, s)) in out[offset..offset + count * CHANNELS]
+            .iter_mut()
+            .zip(samples)
+            .enumerate()
+        {
+            let frame = at + (i / CHANNELS) as u64;
+            let mut gain = track.gain;
+            if !joined_before && frame - clip_start < fade {
+                gain *= (frame - clip_start) as f32 / fade as f32;
+            }
+            if !joined_after && clip_end - frame <= fade {
+                gain *= (clip_end - frame) as f32 / fade as f32;
+            }
+            *o += s * gain;
+        }
+        at += count as u64;
+        track.next = Some((at, source_frame + count as u64));
+    }
+    Ok(())
+}
+
+fn to_frames(ms: u64, rate: u32) -> u64 {
+    ms * u64::from(rate) / 1000
 }
 
 pub fn db_to_gain(db: f32) -> f32 {
@@ -221,6 +233,7 @@ mod tests {
     use std::path::PathBuf;
 
     const RATE: u32 = 48_000;
+    const R: usize = RATE as usize;
 
     /// A stereo FLAC whose left channel counts seconds: every sample is its second index / 100.
     fn counting_file(name: &str, seconds: u32) -> PathBuf {
@@ -238,19 +251,23 @@ mod tests {
         path
     }
 
-    fn model(path: PathBuf, seconds: u64) -> EditModel {
-        EditModel {
-            tracks: vec![Track {
-                id: 1,
-                path,
-                name: "A".into(),
-                length_ms: seconds * 1000,
-                gain_db: 0.0,
-                muted: false,
-                solo: false,
-            }],
-            cuts: Vec::new(),
-        }
+    fn model(paths: &[(PathBuf, u64)]) -> EditModel {
+        EditModel::with_tracks(
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, (path, seconds))| Track {
+                    id: i as u32 + 1,
+                    path: path.clone(),
+                    name: i.to_string(),
+                    length_ms: seconds * 1000,
+                    gain_db: 0.0,
+                    muted: false,
+                    solo: false,
+                    clips: Vec::new(),
+                })
+                .collect(),
+        )
     }
 
     fn render_all(renderer: &mut Renderer) -> Vec<f32> {
@@ -270,50 +287,96 @@ mod tests {
         (out[frame * CHANNELS] * 100.0).round() as u32
     }
 
-    #[test]
-    fn a_cut_skips_the_removed_seconds() {
-        let path = counting_file("cut", 6);
-        let mut m = model(path.clone(), 6);
-        m.apply(&EditCommand::Remove {
-            start_ms: 2000,
-            end_ms: 4000,
-        });
-        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
-        let _ = std::fs::remove_file(path);
-        assert_eq!(out.len() / CHANNELS, 4 * RATE as usize);
-        assert_eq!(second_at(&out, RATE as usize / 2), 0);
-        assert_eq!(second_at(&out, 2 * RATE as usize + RATE as usize / 2), 4);
-        assert_eq!(second_at(&out, 3 * RATE as usize + RATE as usize / 2), 5);
+    fn remove(start_ms: u64, end_ms: u64, close_gap: bool) -> EditCommand {
+        EditCommand::Remove {
+            start_ms,
+            end_ms,
+            close_gap,
+            tracks: Vec::new(),
+        }
     }
 
     #[test]
-    fn the_cut_fades_instead_of_clicking() {
-        let path = counting_file("fade", 4);
-        let mut m = model(path.clone(), 4);
-        m.apply(&EditCommand::Remove {
-            start_ms: 2000,
-            end_ms: 3000,
-        });
+    fn removing_skips_the_removed_seconds() {
+        let path = counting_file("cut", 6);
+        let mut m = model(&[(path.clone(), 6)]);
+        m.apply(&remove(2000, 4000, true));
         let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
         let _ = std::fs::remove_file(path);
-        let cut = 2 * RATE as usize;
+        assert_eq!(out.len() / CHANNELS, 4 * R);
+        assert_eq!(second_at(&out, R / 2), 0);
+        assert_eq!(second_at(&out, 2 * R + R / 2), 4);
+        assert_eq!(second_at(&out, 3 * R + R / 2), 5);
+    }
+
+    #[test]
+    fn deleting_without_closing_plays_silence_there() {
+        let path = counting_file("gap", 4);
+        let mut m = model(&[(path.clone(), 4)]);
+        m.apply(&remove(1000, 2000, false));
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
+        let _ = std::fs::remove_file(path);
+        assert_eq!(out.len() / CHANNELS, 4 * R);
+        assert_eq!(out[(R + R / 2) * CHANNELS], 0.0);
+        assert_eq!(second_at(&out, 2 * R + R / 2), 2);
+    }
+
+    #[test]
+    fn a_cut_fades_instead_of_clicking() {
+        let path = counting_file("fade", 4);
+        let mut m = model(&[(path.clone(), 4)]);
+        m.apply(&remove(2000, 3000, true));
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
+        let _ = std::fs::remove_file(path);
+        let cut = 2 * R;
         // Second 1 (0.01) fades out into the cut, second 3 (0.03) fades in after it.
         assert!(out[(cut - 1) * CHANNELS].abs() < 0.0005);
         assert!(out[cut * CHANNELS].abs() < 0.0005);
-        assert_eq!(second_at(&out, cut - RATE as usize / 10), 1);
-        assert_eq!(second_at(&out, cut + RATE as usize / 10), 3);
+        assert_eq!(second_at(&out, cut - R / 10), 1);
+        assert_eq!(second_at(&out, cut + R / 10), 3);
     }
 
     #[test]
-    fn seeking_lands_on_the_edited_time() {
-        let path = counting_file("seek", 6);
-        let mut m = model(path.clone(), 6);
-        m.apply(&EditCommand::Remove {
-            start_ms: 1000,
-            end_ms: 3000,
+    fn a_split_alone_is_inaudible() {
+        let path = counting_file("split", 4);
+        let mut m = model(&[(path.clone(), 4)]);
+        m.apply(&EditCommand::Split {
+            at_ms: 2500,
+            track: None,
         });
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
+        let _ = std::fs::remove_file(path);
+        let at = 2 * R + R / 2;
+        assert_eq!(second_at(&out, at - 1), 2);
+        assert_eq!(second_at(&out, at), 2);
+    }
+
+    #[test]
+    fn a_moved_track_starts_later() {
+        let (a, b) = (counting_file("still", 3), counting_file("moved", 3));
+        let mut m = model(&[(a.clone(), 3), (b.clone(), 3)]);
+        m.apply(&EditCommand::SetMuted {
+            track: 1,
+            muted: true,
+        });
+        m.apply(&EditCommand::MoveTrack {
+            track: 2,
+            delta_ms: 1000,
+        });
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
+        let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+        assert_eq!(out.len() / CHANNELS, 4 * R);
+        assert_eq!(out[(R / 2) * CHANNELS], 0.0);
+        assert_eq!(second_at(&out, 2 * R + R / 2), 1);
+    }
+
+    #[test]
+    fn seeking_lands_on_the_timeline_time() {
+        let path = counting_file("seek", 6);
+        let mut m = model(&[(path.clone(), 6)]);
+        m.apply(&remove(1000, 3000, true));
         let mut renderer = Renderer::new(&m, RATE).unwrap();
-        renderer.seek(1500).unwrap(); // edited 1.5 s is source 3.5 s
+        renderer.seek(1500).unwrap(); // timeline 1.5 s plays file 3.5 s
         let mut out = vec![0.0; 1000 * CHANNELS];
         renderer.render(&mut out).unwrap();
         let _ = std::fs::remove_file(path);
@@ -323,21 +386,19 @@ mod tests {
     #[test]
     fn muted_tracks_are_silent_and_gain_scales() {
         let path = counting_file("gain", 3);
-        let mut m = model(path.clone(), 3);
+        let mut m = model(&[(path.clone(), 3)]);
         m.apply(&EditCommand::SetGain {
             track: 1,
             gain_db: -6.0,
         });
-        let mut renderer = Renderer::new(&m, RATE).unwrap();
-        let out = render_all(&mut renderer);
-        let at = 2 * RATE as usize + 100;
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
+        let at = 2 * R + 100;
         assert!((out[at * CHANNELS] - 0.02 * db_to_gain(-6.0)).abs() < 0.001);
         m.apply(&EditCommand::SetMuted {
             track: 1,
             muted: true,
         });
-        let mut renderer = Renderer::new(&m, RATE).unwrap();
-        let out = render_all(&mut renderer);
+        let out = render_all(&mut Renderer::new(&m, RATE).unwrap());
         let _ = std::fs::remove_file(path);
         assert!(out.iter().all(|s| *s == 0.0));
     }
@@ -345,7 +406,7 @@ mod tests {
     #[test]
     fn another_output_rate_keeps_the_timing() {
         let path = counting_file("rate", 3);
-        let m = model(path.clone(), 3);
+        let m = model(&[(path.clone(), 3)]);
         let out = render_all(&mut Renderer::new(&m, 44_100).unwrap());
         let _ = std::fs::remove_file(path);
         assert_eq!(out.len() / CHANNELS, 3 * 44_100);

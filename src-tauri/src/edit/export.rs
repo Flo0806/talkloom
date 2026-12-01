@@ -36,7 +36,7 @@ pub fn export(
     mut progress: impl FnMut(f32),
 ) -> Result<(), ExportError> {
     let mut renderer = Renderer::new(model, RATE).map_err(|_| ExportError::Read)?;
-    let total = (model.edited_length() * u64::from(RATE) / 1000).max(1);
+    let total = (model.length() * u64::from(RATE) / 1000).max(1);
     let wav = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
@@ -153,18 +153,16 @@ mod tests {
     }
 
     fn model(path: std::path::PathBuf) -> EditModel {
-        EditModel {
-            tracks: vec![Track {
-                id: 1,
-                path,
-                name: "A".into(),
-                length_ms: 4000,
-                gain_db: 0.0,
-                muted: false,
-                solo: false,
-            }],
-            cuts: Vec::new(),
-        }
+        EditModel::with_tracks(vec![Track {
+            id: 1,
+            path,
+            name: "A".into(),
+            length_ms: 4000,
+            gain_db: 0.0,
+            muted: false,
+            solo: false,
+            clips: Vec::new(),
+        }])
     }
 
     fn frames(path: &Path) -> usize {
@@ -185,6 +183,8 @@ mod tests {
         m.apply(&EditCommand::Remove {
             start_ms: 1000,
             end_ms: 2500,
+            close_gap: true,
+            tracks: Vec::new(),
         });
         let cancel = AtomicBool::new(false);
         for name in ["out.flac", "out.wav"] {

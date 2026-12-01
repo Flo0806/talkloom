@@ -132,7 +132,9 @@ impl Editor {
                         gain_db: 0.0,
                         muted: false,
                         solo: false,
+                        clips: Vec::new(),
                     });
+                    session.model.complete();
                     session.peaks.insert(id, Arc::new(found.values));
                     save(session);
                 }
@@ -179,21 +181,32 @@ impl Editor {
 
     /// The one place every edit passes: save, keep playback in step, tell the window.
     fn change(self: &Arc<Self>, edit: impl FnOnce(&mut Session)) {
-        let (cuts_changed, model) = {
+        let (timeline_changed, model) = {
             let mut session = self.session();
             let Some(session) = session.as_mut() else {
                 return;
             };
-            let cuts_before = session.model.cuts.clone();
+            let clips_before: Vec<_> = session
+                .model
+                .tracks
+                .iter()
+                .map(|t| t.clips.clone())
+                .collect();
             edit(session);
             session.error = None;
             save(session);
-            (session.model.cuts != cuts_before, session.model.clone())
+            let clips_after: Vec<_> = session
+                .model
+                .tracks
+                .iter()
+                .map(|t| t.clips.clone())
+                .collect();
+            (clips_after != clips_before, session.model.clone())
         };
         let restart_at = {
             let playback = self.playback.lock().unwrap_or_else(|e| e.into_inner());
             match playback.as_ref() {
-                Some(p) if cuts_changed => Some(p.position_ms().min(model.edited_length())),
+                Some(p) if timeline_changed => Some(p.position_ms().min(model.length())),
                 Some(p) => {
                     p.set_mix(&model);
                     None
@@ -218,7 +231,7 @@ impl Editor {
         let Some(model) = self.session().as_ref().map(|s| s.model.clone()) else {
             return;
         };
-        match Playback::start(&model, from_ms.min(model.edited_length())) {
+        match Playback::start(&model, from_ms.min(model.length())) {
             Ok(playback) => {
                 *self.playback.lock().unwrap_or_else(|e| e.into_inner()) = Some(playback);
                 self.follow();
@@ -391,8 +404,9 @@ fn open_session(folder: &Path) -> Session {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    // A file that is gone cannot be played; it leaves the edit, the cuts stay.
+    // A file that is gone cannot be played; it leaves the edit, the others keep their clips.
     model.tracks.retain(|t| t.path.exists());
+    model.complete();
     Session {
         store,
         folder: folder.to_owned(),
@@ -436,11 +450,11 @@ fn snapshot(session: &Session) -> EditSnapshot {
                 solo: t.solo,
                 audible: model.audible(t),
                 peaks: session.peaks.contains_key(&t.id),
+                clips: t.clips.clone(),
             })
             .collect(),
         loading: session.loading.clone(),
-        cuts: model.cuts.clone(),
-        edited_length_ms: model.edited_length(),
+        length_ms: model.length(),
         can_undo: session.history.can_undo(),
         can_redo: session.history.can_redo(),
         job: session.job,

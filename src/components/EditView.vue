@@ -2,7 +2,18 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { addFiles, closeEdit, editor, redo, removeSelection, togglePlay, undo } from "../edit";
+import {
+  addFiles,
+  closeEdit,
+  deleteChosen,
+  editor,
+  redo,
+  selectClip,
+  selectRange,
+  split,
+  togglePlay,
+  undo,
+} from "../edit";
 import { notify } from "../engine";
 import { fileName } from "../format";
 import EditTimeline from "./EditTimeline.vue";
@@ -54,7 +65,9 @@ function key(event: KeyboardEvent) {
     event.preventDefault();
     void togglePlay();
   } else if (event.key === "Delete" || event.key === "Backspace") {
-    void removeSelection();
+    void deleteChosen(event.shiftKey);
+  } else if (!mod && event.key.toLowerCase() === "s") {
+    void split();
   } else if (mod && event.key.toLowerCase() === "z") {
     event.preventDefault();
     void (event.shiftKey ? redo() : undo());
@@ -62,7 +75,8 @@ function key(event: KeyboardEvent) {
     event.preventDefault();
     void redo();
   } else if (event.key === "Escape") {
-    editor.selection = null;
+    selectRange(null);
+    selectClip(null);
   }
 }
 

@@ -1,7 +1,6 @@
-//! What an edit is: tracks with their volume, and the stretches removed from all of them.
-//! Removed stretches are kept in source time (the files' own clock), so the files are never
-//! touched and every cut can be taken back exactly. The timeline shows "edited" time: source
-//! time with the removed stretches closed up.
+//! What an edit is: tracks made of clips. A clip is a stretch of its track's file placed at a
+//! position on the timeline. Files are never touched; every change is a command that can be
+//! taken back exactly.
 
 use std::path::PathBuf;
 
@@ -14,13 +13,33 @@ pub struct Span {
     pub end_ms: u64,
 }
 
-impl Span {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub id: u32,
+    /// The stretch of the file this clip plays.
+    pub source_start_ms: u64,
+    pub source_end_ms: u64,
+    /// Where it starts on the timeline.
+    pub position_ms: u64,
+}
+
+impl Clip {
     pub fn len(&self) -> u64 {
-        self.end_ms - self.start_ms
+        self.source_end_ms - self.source_start_ms
     }
 
     pub fn is_empty(&self) -> bool {
-        self.end_ms <= self.start_ms
+        self.len() == 0
+    }
+
+    pub fn end_ms(&self) -> u64 {
+        self.position_ms + self.len()
+    }
+
+    /// Whether `next` continues this clip seamlessly, as after a split with nothing moved.
+    pub fn continues_into(&self, next: &Clip) -> bool {
+        next.position_ms == self.end_ms() && next.source_start_ms == self.source_end_ms
     }
 }
 
@@ -34,17 +53,49 @@ pub struct Track {
     pub gain_db: f32,
     pub muted: bool,
     pub solo: bool,
+    /// Sorted by position, never overlapping.
+    #[serde(default)]
+    pub clips: Vec<Clip>,
 }
 
 /// Every change to an edit. The future AI assistant gets exactly these as its tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EditCommand {
-    /// Removes a stretch of edited time from all tracks.
+    /// Removes a stretch of the timeline. With `close_gap` everything after it moves up; without,
+    /// silence stays. `tracks` empty means all tracks.
     #[serde(rename_all = "camelCase")]
     Remove {
         start_ms: u64,
         end_ms: u64,
+        #[serde(default = "yes")]
+        close_gap: bool,
+        #[serde(default)]
+        tracks: Vec<u32>,
+    },
+    /// Splits the clips under `at_ms`, on one track or on all.
+    #[serde(rename_all = "camelCase")]
+    Split {
+        at_ms: u64,
+        track: Option<u32>,
+    },
+    /// Moves one clip; it covers what lies under its new place, like laying a tape over another.
+    #[serde(rename_all = "camelCase")]
+    MoveClip {
+        track: u32,
+        clip: u32,
+        position_ms: u64,
+    },
+    /// Moves all clips of a track by the same amount.
+    #[serde(rename_all = "camelCase")]
+    MoveTrack {
+        track: u32,
+        delta_ms: i64,
+    },
+    /// Deletes one clip; the gap stays, so the track does not slip against the others.
+    DeleteClip {
+        track: u32,
+        clip: u32,
     },
     #[serde(rename_all = "camelCase")]
     SetGain {
@@ -69,6 +120,10 @@ pub enum EditCommand {
     },
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// Gains stay in a range where nothing silly happens.
 pub const MIN_GAIN_DB: f32 = -40.0;
 pub const MAX_GAIN_DB: f32 = 20.0;
@@ -77,94 +132,129 @@ pub const MAX_GAIN_DB: f32 = 20.0;
 #[serde(rename_all = "camelCase")]
 pub struct EditModel {
     pub tracks: Vec<Track>,
-    /// Sorted, never overlapping or touching.
-    pub cuts: Vec<Span>,
+    #[serde(default)]
+    pub next_clip: u32,
+    /// Cuts of the first editor version, which removed stretches from all tracks; read once and
+    /// turned into clips.
+    #[serde(default, rename = "cuts", skip_serializing)]
+    legacy_cuts: Vec<Span>,
 }
 
 impl EditModel {
-    pub fn source_length(&self) -> u64 {
-        self.tracks.iter().map(|t| t.length_ms).max().unwrap_or(0)
+    /// An edit of these tracks, each one clip of its whole file.
+    pub fn with_tracks(tracks: Vec<Track>) -> Self {
+        let mut model = Self {
+            tracks,
+            ..Self::default()
+        };
+        model.complete();
+        model
     }
 
-    pub fn edited_length(&self) -> u64 {
-        let length = self.source_length();
-        let removed: u64 = self
-            .cuts
-            .iter()
-            .map(|c| c.end_ms.min(length).saturating_sub(c.start_ms))
-            .sum();
-        length - removed
-    }
-
-    /// The source time an edited time plays. A time at a cut plays what follows the cut.
-    pub fn to_source(&self, edited_ms: u64) -> u64 {
-        let mut source = edited_ms;
-        for cut in &self.cuts {
-            if cut.start_ms <= source {
-                source += cut.len();
-            } else {
-                break;
+    /// Gives every track its clips: a new track one clip of its whole file, an edit saved by the
+    /// first editor version the stretches its cuts left.
+    pub fn complete(&mut self) {
+        let cuts = std::mem::take(&mut self.legacy_cuts);
+        for index in 0..self.tracks.len() {
+            if !self.tracks[index].clips.is_empty() {
+                continue;
             }
-        }
-        source
-    }
-
-    /// The edited time of a source time; a time inside a removed stretch maps to where it was.
-    pub fn to_edited(&self, source_ms: u64) -> u64 {
-        let removed: u64 = self
-            .cuts
-            .iter()
-            .take_while(|c| c.start_ms < source_ms)
-            .map(|c| c.end_ms.min(source_ms) - c.start_ms)
-            .sum();
-        source_ms - removed
-    }
-
-    /// The source stretches that are still played, in order.
-    pub fn kept(&self) -> Vec<Span> {
-        let mut kept = Vec::new();
-        let mut at = 0;
-        for cut in &self.cuts {
-            if cut.start_ms > at {
-                kept.push(Span {
-                    start_ms: at,
-                    end_ms: cut.start_ms,
+            let length = self.tracks[index].length_ms;
+            let mut position = 0;
+            let mut at = 0;
+            let mut pieces = Vec::new();
+            for cut in cuts.iter().chain([&Span {
+                start_ms: length,
+                end_ms: length,
+            }]) {
+                let end = cut.start_ms.min(length);
+                if end > at {
+                    pieces.push((at, end, position));
+                    position += end - at;
+                }
+                at = at.max(cut.end_ms);
+            }
+            for (start, end, position) in pieces {
+                let id = self.new_clip_id();
+                self.tracks[index].clips.push(Clip {
+                    id,
+                    source_start_ms: start,
+                    source_end_ms: end,
+                    position_ms: position,
                 });
             }
-            at = cut.end_ms;
         }
-        let end = self.source_length();
-        if end > at {
-            kept.push(Span {
-                start_ms: at,
-                end_ms: end,
-            });
-        }
-        kept
+    }
+
+    /// End of the last clip.
+    pub fn length(&self) -> u64 {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(Clip::end_ms))
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn apply(&mut self, command: &EditCommand) {
         match command {
-            EditCommand::Remove { start_ms, end_ms } => {
-                let end = (*end_ms).min(self.edited_length());
-                if end <= *start_ms {
+            EditCommand::Remove {
+                start_ms,
+                end_ms,
+                close_gap,
+                tracks,
+            } => {
+                if end_ms <= start_ms {
                     return;
                 }
-                // Removing edited time can span earlier cuts: take each kept piece inside it.
-                let (from, to) = (self.to_source(*start_ms), self.to_source(end));
-                let pieces: Vec<Span> = self
-                    .kept()
-                    .into_iter()
-                    .filter_map(|k| {
-                        let span = Span {
-                            start_ms: k.start_ms.max(from),
-                            end_ms: k.end_ms.min(to),
-                        };
-                        (span.end_ms > span.start_ms).then_some(span)
-                    })
-                    .collect();
-                self.cuts.extend(pieces);
-                self.normalize_cuts();
+                let shift = if *close_gap { end_ms - start_ms } else { 0 };
+                for index in self.targets(tracks) {
+                    self.cut(index, *start_ms, *end_ms, None);
+                    for clip in &mut self.tracks[index].clips {
+                        if clip.position_ms >= *end_ms {
+                            clip.position_ms -= shift;
+                        }
+                    }
+                }
+            }
+            EditCommand::Split { at_ms, track } => {
+                let tracks: Vec<u32> = track.iter().copied().collect();
+                for index in self.targets(&tracks) {
+                    self.split(index, *at_ms);
+                }
+            }
+            EditCommand::MoveClip {
+                track,
+                clip,
+                position_ms,
+            } => {
+                let Some(index) = self.track_index(*track) else {
+                    return;
+                };
+                let Some(moved) = self.tracks[index].clips.iter_mut().find(|c| c.id == *clip)
+                else {
+                    return;
+                };
+                moved.position_ms = *position_ms;
+                let moved = *moved;
+                self.cut(index, moved.position_ms, moved.end_ms(), Some(moved.id));
+                self.sort(index);
+            }
+            EditCommand::MoveTrack { track, delta_ms } => {
+                let Some(index) = self.track_index(*track) else {
+                    return;
+                };
+                let clips = &mut self.tracks[index].clips;
+                // Nothing moves before the start of the timeline.
+                let earliest = clips.iter().map(|c| c.position_ms).min().unwrap_or(0) as i64;
+                let delta = (*delta_ms).max(-earliest);
+                for clip in clips {
+                    clip.position_ms = (clip.position_ms as i64 + delta) as u64;
+                }
+            }
+            EditCommand::DeleteClip { track, clip } => {
+                if let Some(index) = self.track_index(*track) {
+                    self.tracks[index].clips.retain(|c| c.id != *clip);
+                }
             }
             EditCommand::SetGain { track, gain_db } => {
                 if let Some(t) = self.track_mut(*track) {
@@ -198,26 +288,65 @@ impl EditModel {
         !track.muted && (!any_solo || track.solo)
     }
 
+    /// Removes the timeline stretch `start..end` from a track's clips, except clip `keep`.
+    fn cut(&mut self, index: usize, start: u64, end: u64, keep: Option<u32>) {
+        self.split(index, start);
+        self.split(index, end);
+        self.tracks[index]
+            .clips
+            .retain(|c| Some(c.id) == keep || c.end_ms() <= start || c.position_ms >= end);
+    }
+
+    /// Splits the clip that `at` falls inside of; nothing happens at an edge or in a gap.
+    fn split(&mut self, index: usize, at: u64) {
+        let Some(position) = self.tracks[index]
+            .clips
+            .iter()
+            .position(|c| c.position_ms < at && at < c.end_ms())
+        else {
+            return;
+        };
+        let id = self.new_clip_id();
+        let clips = &mut self.tracks[index].clips;
+        let left = clips[position];
+        let offset = at - left.position_ms;
+        clips[position].source_end_ms = left.source_start_ms + offset;
+        clips.insert(
+            position + 1,
+            Clip {
+                id,
+                source_start_ms: left.source_start_ms + offset,
+                source_end_ms: left.source_end_ms,
+                position_ms: at,
+            },
+        );
+    }
+
+    fn sort(&mut self, index: usize) {
+        self.tracks[index].clips.sort_by_key(|c| c.position_ms);
+    }
+
+    fn targets(&self, tracks: &[u32]) -> Vec<usize> {
+        (0..self.tracks.len())
+            .filter(|&i| tracks.is_empty() || tracks.contains(&self.tracks[i].id))
+            .collect()
+    }
+
+    fn new_clip_id(&mut self) -> u32 {
+        self.next_clip += 1;
+        self.next_clip
+    }
+
+    fn track_index(&self, id: u32) -> Option<usize> {
+        self.tracks.iter().position(|t| t.id == id)
+    }
+
     fn track_mut(&mut self, id: u32) -> Option<&mut Track> {
         self.tracks.iter_mut().find(|t| t.id == id)
     }
-
-    fn normalize_cuts(&mut self) {
-        self.cuts.sort_by_key(|c| c.start_ms);
-        let mut merged: Vec<Span> = Vec::new();
-        for cut in self.cuts.drain(..) {
-            match merged.last_mut() {
-                Some(last) if cut.start_ms <= last.end_ms => {
-                    last.end_ms = last.end_ms.max(cut.end_ms)
-                }
-                _ => merged.push(cut),
-            }
-        }
-        self.cuts = merged;
-    }
 }
 
-/// Undo and redo by keeping whole models: they are small (tracks and cut lists).
+/// Undo and redo by keeping whole models: they are small (tracks and clip lists).
 #[derive(Debug, Default)]
 pub struct History {
     past: Vec<EditModel>,
@@ -264,100 +393,227 @@ impl History {
 mod tests {
     use super::*;
 
-    fn model(length_ms: u64) -> EditModel {
-        EditModel {
-            tracks: vec![Track {
-                id: 1,
-                path: "a.flac".into(),
-                name: "A".into(),
-                length_ms,
-                gain_db: 0.0,
-                muted: false,
-                solo: false,
-            }],
-            cuts: Vec::new(),
+    fn track(id: u32, length_ms: u64) -> Track {
+        Track {
+            id,
+            path: format!("{id}.flac").into(),
+            name: id.to_string(),
+            length_ms,
+            gain_db: 0.0,
+            muted: false,
+            solo: false,
+            clips: Vec::new(),
         }
     }
 
-    fn remove(start_ms: u64, end_ms: u64) -> EditCommand {
-        EditCommand::Remove { start_ms, end_ms }
+    fn model(lengths: &[u64]) -> EditModel {
+        let mut m = EditModel {
+            tracks: lengths
+                .iter()
+                .enumerate()
+                .map(|(i, &l)| track(i as u32 + 1, l))
+                .collect(),
+            ..EditModel::default()
+        };
+        m.complete();
+        m
+    }
+
+    /// (position, source start, source end) of every clip of a track.
+    fn clips(m: &EditModel, track: usize) -> Vec<(u64, u64, u64)> {
+        m.tracks[track]
+            .clips
+            .iter()
+            .map(|c| (c.position_ms, c.source_start_ms, c.source_end_ms))
+            .collect()
+    }
+
+    fn remove(start_ms: u64, end_ms: u64, close_gap: bool) -> EditCommand {
+        EditCommand::Remove {
+            start_ms,
+            end_ms,
+            close_gap,
+            tracks: Vec::new(),
+        }
     }
 
     #[test]
-    fn removing_shortens_the_timeline() {
-        let mut m = model(10_000);
-        m.apply(&remove(2000, 3000));
-        assert_eq!(m.edited_length(), 9000);
-        assert_eq!(m.to_source(1999), 1999);
-        assert_eq!(m.to_source(2000), 3000);
-        assert_eq!(m.to_edited(3500), 2500);
-        assert_eq!(m.to_edited(2500), 2000);
+    fn a_new_track_is_one_clip_of_its_file() {
+        let m = model(&[10_000]);
+        assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+        assert_eq!(m.length(), 10_000);
     }
 
     #[test]
-    fn a_second_cut_is_in_edited_time() {
-        let mut m = model(10_000);
-        m.apply(&remove(2000, 3000));
-        // Edited 4000..5000 is source 5000..6000.
-        m.apply(&remove(4000, 5000));
+    fn removing_closes_the_gap_on_all_tracks() {
+        let mut m = model(&[10_000, 8000]);
+        m.apply(&remove(2000, 3000, true));
+        assert_eq!(clips(&m, 0), vec![(0, 0, 2000), (2000, 3000, 10_000)]);
+        assert_eq!(clips(&m, 1), vec![(0, 0, 2000), (2000, 3000, 8000)]);
+        assert_eq!(m.length(), 9000);
+    }
+
+    #[test]
+    fn deleting_without_closing_leaves_silence() {
+        let mut m = model(&[10_000]);
+        m.apply(&remove(2000, 3000, false));
+        assert_eq!(clips(&m, 0), vec![(0, 0, 2000), (3000, 3000, 10_000)]);
+        assert_eq!(m.length(), 10_000);
+    }
+
+    #[test]
+    fn removing_on_one_track_leaves_the_others() {
+        let mut m = model(&[10_000, 10_000]);
+        m.apply(&EditCommand::Remove {
+            start_ms: 2000,
+            end_ms: 3000,
+            close_gap: false,
+            tracks: vec![2],
+        });
+        assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+        assert_eq!(clips(&m, 1).len(), 2);
+    }
+
+    #[test]
+    fn splitting_at_the_playhead_keeps_the_sound_seamless() {
+        let mut m = model(&[10_000, 10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 4000,
+            track: Some(1),
+        });
+        assert_eq!(clips(&m, 0), vec![(0, 0, 4000), (4000, 4000, 10_000)]);
+        assert_eq!(clips(&m, 1), vec![(0, 0, 10_000)]);
+        let c = &m.tracks[0].clips;
+        assert!(c[0].continues_into(&c[1]));
+    }
+
+    #[test]
+    fn a_split_at_an_edge_does_nothing() {
+        let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 0,
+            track: None,
+        });
+        m.apply(&EditCommand::Split {
+            at_ms: 10_000,
+            track: None,
+        });
+        assert_eq!(m.tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn a_moved_clip_covers_what_it_lands_on() {
+        let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 8000,
+            track: None,
+        });
+        let last = m.tracks[0].clips[1].id;
+        // The last 2 s land on 1..3 s of the first clip.
+        m.apply(&EditCommand::MoveClip {
+            track: 1,
+            clip: last,
+            position_ms: 1000,
+        });
         assert_eq!(
-            m.cuts,
-            vec![
-                Span {
-                    start_ms: 2000,
-                    end_ms: 3000
-                },
-                Span {
-                    start_ms: 5000,
-                    end_ms: 6000
+            clips(&m, 0),
+            vec![(0, 0, 1000), (1000, 8000, 10_000), (3000, 3000, 8000)]
+        );
+    }
+
+    #[test]
+    fn moving_a_track_moves_all_its_clips_but_not_before_zero() {
+        let mut m = model(&[10_000, 10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 5000,
+            track: Some(2),
+        });
+        m.apply(&EditCommand::MoveTrack {
+            track: 2,
+            delta_ms: 1500,
+        });
+        assert_eq!(clips(&m, 1), vec![(1500, 0, 5000), (6500, 5000, 10_000)]);
+        m.apply(&EditCommand::MoveTrack {
+            track: 2,
+            delta_ms: -99_000,
+        });
+        assert_eq!(clips(&m, 1)[0].0, 0);
+        assert_eq!(clips(&m, 0), vec![(0, 0, 10_000)]);
+    }
+
+    #[test]
+    fn deleting_a_clip_leaves_its_gap() {
+        let mut m = model(&[10_000]);
+        m.apply(&EditCommand::Split {
+            at_ms: 4000,
+            track: None,
+        });
+        let first = m.tracks[0].clips[0].id;
+        m.apply(&EditCommand::DeleteClip {
+            track: 1,
+            clip: first,
+        });
+        assert_eq!(clips(&m, 0), vec![(4000, 4000, 10_000)]);
+    }
+
+    #[test]
+    fn an_edit_from_the_first_version_becomes_clips() {
+        let json = r#"{"tracks":[{"id":1,"path":"a.flac","name":"A","lengthMs":10000,"gainDb":0,"muted":false,"solo":false}],
+            "cuts":[{"startMs":2000,"endMs":3000},{"startMs":5000,"endMs":6000}]}"#;
+        let mut m: EditModel = serde_json::from_str(json).unwrap();
+        m.complete();
+        assert_eq!(
+            clips(&m, 0),
+            vec![(0, 0, 2000), (2000, 3000, 5000), (4000, 6000, 10_000)]
+        );
+        assert_eq!(m.length(), 8000);
+        assert!(!serde_json::to_string(&m).unwrap().contains("cuts"));
+    }
+
+    #[test]
+    fn clips_never_overlap_after_any_command() {
+        let mut m = model(&[20_000, 15_000]);
+        let commands = [
+            EditCommand::Split {
+                at_ms: 3000,
+                track: None,
+            },
+            EditCommand::Split {
+                at_ms: 9000,
+                track: Some(1),
+            },
+            remove(5000, 7000, true),
+            EditCommand::MoveTrack {
+                track: 2,
+                delta_ms: 2500,
+            },
+            remove(1000, 2000, false),
+        ];
+        for command in &commands {
+            m.apply(command);
+            let id = m.tracks[0].clips.last().unwrap().id;
+            m.apply(&EditCommand::MoveClip {
+                track: 1,
+                clip: id,
+                position_ms: 500,
+            });
+            for track in &m.tracks {
+                for pair in track.clips.windows(2) {
+                    assert!(
+                        pair[0].end_ms() <= pair[1].position_ms,
+                        "{command:?} left overlapping clips"
+                    );
                 }
-            ]
-        );
-        assert_eq!(m.edited_length(), 8000);
-    }
-
-    #[test]
-    fn removing_across_an_earlier_cut_merges_them() {
-        let mut m = model(10_000);
-        m.apply(&remove(4000, 5000));
-        m.apply(&remove(3000, 4500)); // source 3000..4000 and 5000..5500
-        assert_eq!(
-            m.cuts,
-            vec![Span {
-                start_ms: 3000,
-                end_ms: 5500
-            }]
-        );
-        assert_eq!(m.edited_length(), 7500);
-    }
-
-    #[test]
-    fn kept_and_cuts_cover_the_file() {
-        let mut m = model(10_000);
-        m.apply(&remove(0, 1000));
-        m.apply(&remove(3000, 4000));
-        m.apply(&remove(7000, 99_000));
-        let kept: u64 = m.kept().iter().map(Span::len).sum();
-        assert_eq!(kept, m.edited_length());
-        assert_eq!(m.kept().first().unwrap().start_ms, 1000);
-    }
-
-    #[test]
-    fn edited_and_source_time_round_trip_outside_cuts() {
-        let mut m = model(60_000);
-        for (a, b) in [(5000, 7000), (10_000, 10_500), (20_000, 30_000)] {
-            m.apply(&remove(a, b));
-        }
-        for edited in (0..m.edited_length()).step_by(97) {
-            assert_eq!(m.to_edited(m.to_source(edited)), edited);
+            }
         }
     }
 
     #[test]
     fn undo_and_redo_restore_exactly() {
-        let mut m = model(10_000);
+        let mut m = model(&[10_000]);
+        let original = m.clone();
         let mut h = History::default();
-        h.apply(&mut m, &remove(1000, 2000));
+        h.apply(&mut m, &remove(1000, 2000, true));
         h.apply(
             &mut m,
             &EditCommand::SetGain {
@@ -368,7 +624,7 @@ mod tests {
         let edited = m.clone();
         h.undo(&mut m);
         h.undo(&mut m);
-        assert_eq!(m, model(10_000));
+        assert_eq!(m, original);
         h.redo(&mut m);
         h.redo(&mut m);
         assert_eq!(m, edited);
@@ -377,20 +633,15 @@ mod tests {
 
     #[test]
     fn a_change_that_changes_nothing_is_not_an_undo_step() {
-        let mut m = model(10_000);
+        let mut m = model(&[10_000]);
         let mut h = History::default();
-        h.apply(&mut m, &remove(5000, 5000));
+        h.apply(&mut m, &remove(5000, 5000, true));
         assert!(!h.can_undo());
     }
 
     #[test]
     fn solo_silences_the_others() {
-        let mut m = model(1000);
-        m.tracks.push(Track {
-            id: 2,
-            name: "B".into(),
-            ..m.tracks[0].clone()
-        });
+        let mut m = model(&[1000, 1000]);
         m.apply(&EditCommand::SetSolo {
             track: 2,
             solo: true,
@@ -401,7 +652,7 @@ mod tests {
 
     #[test]
     fn gains_are_kept_in_range() {
-        let mut m = model(1000);
+        let mut m = model(&[1000]);
         m.apply(&EditCommand::SetGain {
             track: 1,
             gain_db: 99.0,
