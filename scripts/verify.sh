@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS=2 CMAKE_BUILD_PARALLEL_LEVEL=2
-run() { nice -n 19 "$@"; }
+# Windows (Git Bash) has no nice; there the gates simply run at normal priority.
+if command -v nice >/dev/null; then run() { nice -n 19 "$@"; }; else run() { "$@"; }; fi
 gate() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 gate "1/6 frontend: format, lint, types"
@@ -24,7 +25,11 @@ gate "5/6 ui journeys (WebKit, mocked backend)"
 run pnpm exec playwright test
 
 gate "6/6 engine with real PipeWire streams"
-(cd src-tauri && run cargo build --bin talkloom)
-run python3 scripts/e2e-engine.py
+if [ "$(uname -s)" = "Linux" ]; then
+  (cd src-tauri && run cargo build --bin talkloom)
+  run python3 scripts/e2e-engine.py
+else
+  echo "engine e2e: SKIPPED, recording is checked on Linux only so far"
+fi
 
 printf '\n\033[1;32mverify: all gates passed\033[0m\n'

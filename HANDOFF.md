@@ -193,6 +193,7 @@ Working with Flo on this project (2026-12-01):
 - Background work in the editor carries its session id; in transcription a run carries its
   project folder. Keep that when adding new background jobs.
 
-Next: Flo reviews the goal run. After that Flo has ideas for the editor;
+Next: Stage 4 on Windows, planned in `PLAN-windows.md` (Flo works on it at his Windows machine).
+Then Flo reviews the goal run. After that Flo has ideas for the editor;
 candidates: shorten pauses, edit by text, filler words, noise reduction, automatic sync, copy and
 paste; before 1.0: UI in English and German, about dialog with version and new icon.

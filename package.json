@@ -13,7 +13,7 @@
     "lint:fix": "oxlint --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "verify": "scripts/verify.sh",
+    "verify": "bash scripts/verify.sh",
     "test": "vitest run",
     "e2e": "playwright test"
   },
